@@ -3,6 +3,7 @@ const BASE_URL = 'https://ai.reg.cloud/v1';
 async function apiRequest(apiKey, path, options = {}) {
   const response = await fetch(`${BASE_URL}${path}`, {
     ...options,
+    signal: options.signal || AbortSignal.timeout(90000),
     headers: {
       authorization: `Bearer ${apiKey}`,
       'content-type': 'application/json',

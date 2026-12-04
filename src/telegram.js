@@ -55,6 +55,16 @@ export async function sendTyping(token, chatId) {
   return telegramCall(token, 'sendChatAction', { chat_id: chatId, action: 'typing' });
 }
 
+export async function editText(token, chatId, messageId, text, extra = {}) {
+  return telegramCall(token, 'editMessageText', {
+    chat_id: chatId,
+    message_id: messageId,
+    text: String(text ?? ''),
+    disable_web_page_preview: true,
+    ...extra,
+  });
+}
+
 export async function answerCallback(token, callbackQueryId, text) {
   return telegramCall(token, 'answerCallbackQuery', {
     callback_query_id: callbackQueryId,

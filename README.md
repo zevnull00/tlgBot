@@ -13,6 +13,7 @@
 - GitHub-агент: поиск репозиториев, чтение и изменение кода, ветки, коммиты, PR, Issues и GitHub Actions через GitHub REST API.
 - Управление историей: открытие и удаление отдельных диалогов с подтверждением.
 - Доступ только Telegram ID из ALLOWED_USER_IDS.
+- Асинхронная обработка Telegram Updates через Cloudflare Queues с повторными попытками и постоянным статусом выполнения в чате.
 
 Важно: публичный API REG.RU не документирует метод чтения денежного баланса. Кнопка «Баланс / расходы» показывает учёт токенов, накопленный ботом, и ведёт в личный кабинет для проверки реального остатка.
 
@@ -26,7 +27,7 @@
 
 В репозитории GitHub открой Settings → Secrets and variables → Actions → New repository secret и добавь:
 
-- CLOUDFLARE_API_TOKEN — API Token с правами Cloudflare Workers Scripts: Edit и D1: Edit для нужного аккаунта;
+- CLOUDFLARE_API_TOKEN — API Token с правами Cloudflare Workers Scripts: Edit, D1: Edit и Queues: Edit для нужного аккаунта;
 - CLOUDFLARE_ACCOUNT_ID — Account ID Cloudflare.
 
 Закоммить изменённый wrangler.toml в main. GitHub Actions применит миграцию migrations/0001_initial.sql и опубликует Worker. Каждый последующий push в main будет запускать публикацию. Ручной запуск: Actions → Deploy Telegram bot to Cloudflare Workers → Run workflow.
@@ -88,3 +89,9 @@ Telegram Bot API позволяет скачивать файлы размеро
 - Вебхук проверяет X-Telegram-Bot-Api-Secret-Token.
 - Все команды и диалоги доступны только ID из ALLOWED_USER_IDS.
 - Диалоги и извлечённый текст файлов сохраняются в D1.
+
+## Асинхронная обработка запросов
+
+Telegram webhook быстро помещает входящее обновление в Cloudflare Queue `tlgbot-updates` и возвращает подтверждение. Отдельный consumer обрабатывает запрос к модели и GitHub, поэтому долгие ответы не блокируют webhook и не теряются при повторной доставке. В чате появляется постоянное сообщение о текущем этапе, которое обновляется по мере работы.
+
+Очередь `tlgbot-updates` создаётся автоматически workflow деплоя; Dead Letter Queue `tlgbot-updates-dlq` создаётся Cloudflare автоматически при настройке consumer. Для управления очередями Cloudflare API Token должен иметь право **Queues: Edit**. Повторные ошибки обрабатываются до пяти попыток, после чего обновление попадает в DLQ.

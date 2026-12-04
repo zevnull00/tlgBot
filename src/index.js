@@ -1,4 +1,4 @@
-import { answerCallback, downloadTelegramFile, sendText, sendTyping } from './telegram.js';
+import { answerCallback, downloadTelegramFile, editText, sendText, sendTyping } from './telegram.js';
 import { createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { executeGithubRequest, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, parseGithubToolCall } from './github.js';
@@ -121,10 +121,11 @@ async function showSettings(env, chat, user) {
       [{ text: '↩️ Главное меню', callback_data: 'menu' }]
     ] } });
 }
-async function completeWithAgent(env, model, messages) {
+async function completeWithAgent(env, model, messages, onProgress = async () => {}) {
   let promptTokens = 0, completionTokens = 0;
   const maxToolCalls = 8;
   for (let step = 0; step <= maxToolCalls; step += 1) {
+    await onProgress(step === 0 ? '🧠 Модель анализирует запрос...' : '🧠 Анализирую результаты и продолжаю работу...');
     const result = await createCompletion(env.REGCLOUD_API_KEY, { model, messages, maxTokens: 3000 });
     promptTokens += result.usage.promptTokens;
     completionTokens += result.usage.completionTokens;
@@ -139,6 +140,9 @@ async function completeWithAgent(env, model, messages) {
       return { answer: final.answer, usage: { promptTokens, completionTokens } };
     }
     messages.push({ role: 'assistant', content: result.answer });
+    const toolMethod = String(call.method || 'GET').toUpperCase();
+    const toolPath = String(call.path || '').slice(0, 140);
+    await onProgress('🐙 GitHub: ' + toolMethod + ' ' + toolPath);
     let toolResult;
     try {
       toolResult = await executeGithubRequest(env.GITHUB_TOKEN, call);
@@ -146,6 +150,7 @@ async function completeWithAgent(env, model, messages) {
       toolResult = JSON.stringify({ error: String(error?.message || error) });
     }
     messages.push({ role: 'user', content: '[Результат выполнения GitHub API-запроса. Проанализируй результат и продолжай задачу, если нужны следующие действия.]\n' + toolResult });
+    await onProgress('🧠 Получил результат GitHub. Проверяю данные...');
   }
   throw new Error('Не удалось завершить агентный цикл.');
 }
@@ -204,31 +209,93 @@ async function getMessageContent(env, msg) {
   return text.trim();
 }
 async function replyToUser(env, user, chat, msg) {
-  const content = await getMessageContent(env, msg);
-  if (!content) return;
-  if (!user.selected_model) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Сначала выбери модель в меню «Выбрать модель».', { reply_markup: MENU });
-  const conversation = await activeChat(env, user);
-  await sendTyping(env.TELEGRAM_BOT_TOKEN, chat);
-  await env.DB.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)').bind(conversation.id, 'user', content).run();
-  const result = await env.DB.prepare('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 24').bind(conversation.id).all();
-  const messages = [];
-  if (user.system_prompt) messages.push({ role: 'system', content: user.system_prompt });
-  messages.push({ role: 'system', content: GITHUB_AGENT_INSTRUCTIONS + (env.GITHUB_TOKEN ? '\nGitHub-интеграция включена.' : '\nGitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.') });
-  for (const row of (result.results || []).reverse()) messages.push({ role: row.role, content: row.content });
+  let statusMessage = null;
+  let answerSent = false;
+  let lastStatus = '';
+
+  const setStatus = async (text, extra = {}) => {
+    const value = String(text || '').slice(0, 3500);
+    if (!value || value === lastStatus) return;
+    lastStatus = value;
+    if (!statusMessage) {
+      statusMessage = await sendText(env.TELEGRAM_BOT_TOKEN, chat, value, extra);
+    } else {
+      await editText(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id, value, extra);
+    }
+  };
+
+  const reportProgress = async (text) => {
+    try {
+      await setStatus(text);
+      await sendTyping(env.TELEGRAM_BOT_TOKEN, chat).catch(() => {});
+    } catch (error) {
+      console.warn('Telegram progress update failed:', error?.message || error);
+    }
+  };
+
   try {
-    const answer = await completeWithAgent(env, conversation.model_id || user.selected_model, messages);
+    await reportProgress('⏳ Запрос принят. Подготавливаю контекст...');
+    const content = await getMessageContent(env, msg);
+    if (!content) {
+      await setStatus('⚠️ В сообщении не найден текст для обработки.', { reply_markup: MENU });
+      return;
+    }
+    if (!user.selected_model) {
+      await setStatus('⚠️ Сначала выбери модель в меню «Модель».', { reply_markup: MENU });
+      return;
+    }
+
+    const conversation = await activeChat(env, user);
+    await env.DB.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
+      .bind(conversation.id, 'user', content).run();
+
+    const result = await env.DB.prepare('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 24')
+      .bind(conversation.id).all();
+
+    const messages = [];
+    if (user.system_prompt) messages.push({ role: 'system', content: user.system_prompt });
+    messages.push({
+      role: 'system',
+      content: GITHUB_AGENT_INSTRUCTIONS + (env.GITHUB_TOKEN
+        ? '\nGitHub-интеграция включена.'
+        : '\nGitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.')
+    });
+    for (const row of (result.results || []).reverse()) {
+      messages.push({ role: row.role, content: row.content });
+    }
+
+    await reportProgress('🧠 Отправляю запрос выбранной модели...');
+    const answer = await completeWithAgent(
+      env,
+      conversation.model_id || user.selected_model,
+      messages,
+      reportProgress
+    );
+
     await env.DB.prepare('INSERT INTO messages (conversation_id, role, content, prompt_tokens, completion_tokens) VALUES (?, ?, ?, ?, ?)')
       .bind(conversation.id, 'assistant', answer.answer, answer.usage.promptTokens, answer.usage.completionTokens).run();
     await env.DB.prepare('UPDATE users SET prompt_tokens = prompt_tokens + ?, completion_tokens = completion_tokens + ?, request_count = request_count + 1 WHERE telegram_user_id = ?')
       .bind(answer.usage.promptTokens, answer.usage.completionTokens, user.telegram_user_id).run();
+
     const title = content.replace(/\s+/g, ' ').slice(0, 64) || 'Новый диалог';
     await env.DB.prepare('UPDATE conversations SET title = CASE WHEN title = ? THEN ? ELSE title END, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
       .bind('Новый диалог', title, conversation.id).run();
-    return sendText(env.TELEGRAM_BOT_TOKEN, chat, answer.answer + '\n\n— ' + (conversation.model_id || user.selected_model) +
+
+    await sendText(env.TELEGRAM_BOT_TOKEN, chat, answer.answer + '\n\n— ' + (conversation.model_id || user.selected_model) +
       '\nТокены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens, { reply_markup: MENU });
+    answerSent = true;
+    await setStatus('✅ Готово. Ответ отправлен.', { reply_markup: MENU })
+      .catch(error => console.warn('Telegram completion status update failed:', error?.message || error));
   } catch (error) {
-    console.error('REG.RU error:', error && error.message);
-    return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Ошибка REG.RU: ' + String(error && error.message || error).slice(0, 600) + '\n\nСообщение оставлено в истории.', { reply_markup: MENU });
+    if (answerSent) return;
+    const detail = String(error?.message || error || 'Неизвестная ошибка').slice(0, 1800);
+    console.error('Agent request failed:', error?.stack || detail);
+    const failure = '❌ Не удалось обработать запрос.\n\n' + detail;
+    try {
+      await setStatus(failure, { reply_markup: MENU });
+    } catch {
+      await sendText(env.TELEGRAM_BOT_TOKEN, chat, failure, { reply_markup: MENU });
+    }
   }
 }
 async function handleMessage(env, msg) {
@@ -272,6 +339,29 @@ async function handleMessage(env, msg) {
   }
   return replyToUser(env, user, chat, msg);
 }
+async function processQueuedUpdate(env, update) {
+  const updateId = Number(update?.update_id);
+  if (!Number.isSafeInteger(updateId)) throw new Error('В очереди получено обновление без корректного update_id.');
+
+  const existing = await env.DB.prepare('SELECT status FROM processed_updates WHERE update_id = ?')
+    .bind(updateId).first();
+  if (existing?.status === 'completed') return 'duplicate';
+
+  await env.DB.prepare("INSERT INTO processed_updates (update_id, status) VALUES (?, 'processing') ON CONFLICT(update_id) DO UPDATE SET status = 'processing'")
+    .bind(updateId).run();
+
+  try {
+    if (update.callback_query) await handleCallback(env, update.callback_query);
+    else if (update.message) await handleMessage(env, update.message);
+    await env.DB.prepare("UPDATE processed_updates SET status = 'completed' WHERE update_id = ?")
+      .bind(updateId).run();
+    return 'processed';
+  } catch (error) {
+    await env.DB.prepare('DELETE FROM processed_updates WHERE update_id = ?').bind(updateId).run().catch(() => {});
+    throw error;
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -288,15 +378,34 @@ export default {
     try { update = await request.json(); } catch { return json({ error: 'Invalid JSON' }, 400); }
     if (!Number.isInteger(update && update.update_id)) return json({ error: 'Invalid update' }, 400);
     try {
-      const claim = await env.DB.prepare('INSERT OR IGNORE INTO processed_updates (update_id) VALUES (?)').bind(update.update_id).run();
-      if (!Number(claim.meta && claim.meta.changes || 0)) return json({ ok: true, duplicate: true });
-      if (update.callback_query) await handleCallback(env, update.callback_query);
-      else if (update.message) await handleMessage(env, update.message);
-      return json({ ok: true });
+      if (!env.BOT_UPDATES || typeof env.BOT_UPDATES.send !== 'function') {
+        console.error('Webhook queue binding BOT_UPDATES is missing.');
+        return json({ error: 'Update queue is not configured' }, 503);
+      }
+      await env.BOT_UPDATES.send(update);
+      return json({ ok: true, queued: true });
     } catch (error) {
-      console.error('Webhook error:', error && error.stack || error);
-      await env.DB.prepare('DELETE FROM processed_updates WHERE update_id = ?').bind(update.update_id).run().catch(() => {});
-      return json({ error: 'Update failed' }, 500);
+      console.error('Webhook queue publish failed:', error?.stack || error);
+      return json({ error: 'Could not queue update' }, 503);
+    }
+  },
+
+  async queue(batch, env) {
+    for (const message of batch.messages) {
+      try {
+        await processQueuedUpdate(env, message.body);
+        message.ack();
+      } catch (error) {
+        console.error('Queue update processing failed:', error?.stack || error);
+        const update = message.body || {};
+        const chatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
+        if (Number(message.attempts || 0) >= 5 && chatId && env.TELEGRAM_BOT_TOKEN) {
+          await sendText(env.TELEGRAM_BOT_TOKEN, chatId,
+            '⚠️ Не удалось обработать обновление после нескольких попыток. Попробуй отправить сообщение ещё раз.',
+            { reply_markup: MENU }).catch(() => {});
+        }
+        message.retry({ delaySeconds: Math.min(60, Math.max(10, Number(message.attempts || 1) * 10)) });
+      }
     }
   }
 };
