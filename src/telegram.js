@@ -60,9 +60,20 @@ export function markdownToTelegramHtml(markdown) {
   // Telegram has no native table layout. Render Markdown tables as compact
   // labeled rows so they remain readable on narrow mobile screens.
   const lines = text.split('\\n');
-  const isTableRow = line => /^\\s*\\|.*\\|\\s*$/.test(line);
-  const isTableSeparator = line => /^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$/.test(line);
-  const parseCells = line => line.trim().replace(/^\\|/, '').replace(/\\|$/, '').split('|').map(cell => cell.trim());
+  const parseCells = line => {
+    let value = line.trim();
+    if (value.startsWith('|')) value = value.slice(1);
+    if (value.endsWith('|')) value = value.slice(0, -1);
+    return value.split('|').map(cell => cell.trim());
+  };
+  const isTableRow = line => line.trim().startsWith('|') && line.trim().endsWith('|');
+  const isTableSeparator = line => {
+    const cells = parseCells(line);
+    return cells.length > 1 && cells.every(cell => {
+      const dashes = cell.replace(/^:/, '').replace(/:$/, '');
+      return dashes.length >= 3 && Array.from(dashes).every(char => char === '-');
+    });
+  };
   const formattedLines = [];
   for (let i = 0; i < lines.length;) {
     if (i + 1 < lines.length && isTableRow(lines[i]) && isTableSeparator(lines[i + 1])) {
@@ -78,8 +89,6 @@ export function markdownToTelegramHtml(markdown) {
           }
           formattedLines.push('');
         }
-      } else {
-        formattedLines.push(lines[i - rows.length - 2], lines[i - rows.length - 1], ...rows.map(row => row.join(' | ')));
       }
     } else {
       formattedLines.push(lines[i++]);
