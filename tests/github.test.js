@@ -8,7 +8,7 @@ test('parses a GitHub tool call block', () => {
 });
 
 test('parses escaped GitHub tool-call tags wrapped in provider protocol markers', () => {
-  const content = '<|start|>assistant<|channel|>commentary<|message|>\\<github_tool_call>\\n{"method":"GET","path":"/user/repos?per_page=100"}\\n\\</github_tool_call}<|call|>';
+  const content = '<|start|>assistant<|channel|>commentary<|message|>\\<github_tool_call>\n{"method":"GET","path":"/user/repos?per_page=100"}\n\\</github_tool_call}<|call|>';
   assert.deepEqual(parseGithubToolCall(content), {
     method: 'GET', path: '/user/repos?per_page=100'
   });
