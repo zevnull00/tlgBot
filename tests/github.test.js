@@ -153,8 +153,8 @@ test('formats repository names, descriptions and last update timestamps', () => 
     }],
     truncated: false
   });
-  assert.match(output, /example\\/repo/);
+  assert.ok(output.includes('example/repo'));
   assert.match(output, /Test description/);
   assert.match(output, /2026-02-01 12:30 UTC/);
-  assert.match(output, /https:\\/\\/github.com\\/example\\/repo/);
+  assert.ok(output.includes('https://github.com/example/repo'));
 });
