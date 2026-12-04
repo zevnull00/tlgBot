@@ -277,7 +277,9 @@ async function handleCallback(env, cb) {
     await env.DB.prepare('UPDATE users SET selected_model = ? WHERE telegram_user_id = ?').bind(model.id, user.telegram_user_id).run();
     if (user.active_conversation_id) await env.DB.prepare('UPDATE conversations SET model_id = ? WHERE id = ? AND telegram_user_id = ?').bind(model.id, user.active_conversation_id, user.telegram_user_id).run();
     user.selected_model = model.id;
-    return presentUi(env, chat, user, 'Выбрана модель:\\n' + (model.name || model.id) + '\\n' + model.id + '\\n' + formatModelPrice(model), { reply_markup: MENU });
+    const modelName = String(model.name || model.id);
+    const modelDetails = modelName === String(model.id) ? modelName : modelName + '\n' + model.id;
+    return presentUi(env, chat, user, 'Выбрана модель:\n' + modelDetails + '\n' + formatModelPrice(model), { reply_markup: MENU });
   }
   if (data.startsWith('history:')) return showHistory(env, chat, user, Number(data.split(':')[1]));
   if (data.startsWith('deleteconfirm:')) return deleteConversation(env, chat, user, data.slice('deleteconfirm:'.length));
