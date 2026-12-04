@@ -158,3 +158,47 @@ test('formats repository names, descriptions and last update timestamps', () => 
   assert.match(output, /2026-02-01 12:30 UTC/);
   assert.ok(output.includes('https://github.com/example/repo'));
 });
+
+
+test('reads GitHub source files as decoded text with line ranges', async () => {
+  const originalFetch = globalThis.fetch;
+  let requestUrl = '';
+  let requestOptions;
+  const source = Array.from({ length: 220 }, (_, index) => 'line ' + (index + 1)).join('\\n');
+  globalThis.fetch = async (url, options) => {
+    requestUrl = String(url);
+    requestOptions = options;
+    return new Response(source, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  };
+  try {
+    const result = JSON.parse(await executeGithubRequest('token', {
+      method: 'GET',
+      path: '/repos/owner/repo/contents/src/index.js?ref=main&start_line=101&end_line=120'
+    }));
+    assert.equal(requestUrl, 'https://api.github.com/repos/owner/repo/contents/src/index.js?ref=main');
+    assert.equal(requestOptions.headers.accept, 'application/vnd.github.raw');
+    assert.equal(result.data.start_line, 101);
+    assert.equal(result.data.end_line, 120);
+    assert.equal(result.data.total_lines, 220);
+    assert.equal(result.data.content.split('\\n')[0], 'line 101');
+    assert.equal(result.data.content.split('\\n').at(-1), 'line 120');
+    assert.equal(result.data.next_start_line, 121);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('large GitHub API responses remain valid JSON when shortened', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    items: Array.from({ length: 2000 }, (_, i) => ({ name: 'repository-' + i, description: 'x'.repeat(30) }))
+  }), { status: 200 });
+  try {
+    const output = JSON.parse(await executeGithubRequest('token', { method: 'GET', path: '/search/repositories?q=test' }));
+    assert.equal(output.truncated, true);
+    assert.ok(output.data_excerpt.length > 1000);
+    assert.match(output.hint, /сокращён безопасно/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
