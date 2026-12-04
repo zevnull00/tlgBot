@@ -208,11 +208,15 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
 
 
 export function isRepositoryListRequest(text) {
-  const value = String(text || '').toLowerCase().replace(/ё/g, 'е');
-  const hasRepository = /репозитор|repositories|\brepos?\b/i.test(value);
-  const hasListIntent = /покаж|вывед|спис|перечис|show|list|display|get/i.test(value);
-  const refersToOwn = /\bмои?\b|\bmy\b|моего аккаунта|моем аккаунте/i.test(value);
-  return hasRepository && (hasListIntent || refersToOwn);
+  const value = String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/\\s+/g, ' ').trim();
+
+  // This fast path bypasses the LLM and every coding tool. Keep it narrow:
+  // generic verbs elsewhere in a task must not trigger repository listing.
+  const explicitRussianList = /(?:покажи|показать|список|перечисли|перечислить)\\s+(?:мои?\\s+)?(?:репозитори\\w*|репо\\b)/i.test(value)
+    || /(?:мои?\\s+)?(?:репозитори\\w*|репо\\b)\\s+(?:github\\s+)?(?:аккаунта|аккаунте)/i.test(value);
+  const explicitEnglishList = /\\b(?:show|list|display)\\s+(?:my\\s+)?(?:github\\s+)?repos?\\b/i.test(value)
+    || /\\bmy\\s+(?:github\\s+)?repos?\\b/i.test(value);
+  return explicitRussianList || explicitEnglishList;
 }
 
 export async function listAuthenticatedUserRepositories(token, options = {}) {
