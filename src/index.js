@@ -348,8 +348,10 @@ async function replyToUser(env, user, chat, msg) {
       );
     }
 
-    const billedModel = answer.model === 'GitHub REST API' ? null : (conversation.model_id || user.selected_model);
-    const estimatedCost = billedModel ? estimateCostRub(billedModel, answer.usage.promptTokens, answer.usage.completionTokens) : 0;
+    const billedModelId = answer.model === 'GitHub REST API' ? null : (conversation.model_id || user.selected_model);
+    const modelCatalogue = billedModelId ? await getModels(env.REGCLOUD_API_KEY) : [];
+    const billedModel = modelCatalogue.find(model => model.id === billedModelId) || billedModelId;
+    const estimatedCost = billedModelId ? estimateCostRub(billedModel, answer.usage.promptTokens, answer.usage.completionTokens) : 0;
     await env.DB.prepare('INSERT INTO messages (conversation_id, role, content, prompt_tokens, completion_tokens, estimated_cost_rub) VALUES (?, ?, ?, ?, ?, ?)')
       .bind(conversation.id, 'assistant', answer.answer, answer.usage.promptTokens, answer.usage.completionTokens, estimatedCost || 0).run();
     await env.DB.prepare('UPDATE users SET prompt_tokens = prompt_tokens + ?, completion_tokens = completion_tokens + ?, request_count = request_count + 1, estimated_cost_rub = estimated_cost_rub + ? WHERE telegram_user_id = ?')
