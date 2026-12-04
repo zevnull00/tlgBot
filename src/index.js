@@ -488,13 +488,40 @@ export default {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/') return json({ service: 'REG.RU AI Telegram Bot', status: 'ok' });
     if (request.method === 'GET' && url.pathname === '/health') {
-      try { await env.DB.prepare('SELECT 1').first(); return json({ status: 'ok', database: true }); }
-      catch { return json({ status: 'error', database: false }, 503); }
+      let database = false;
+      try { await env.DB.prepare('SELECT 1').first(); database = true; } catch {}
+      let telegramWebhook = null;
+      if (env.TELEGRAM_BOT_TOKEN) {
+        try {
+          const response = await fetch('https://api.telegram.org/bot' + env.TELEGRAM_BOT_TOKEN + '/getWebhookInfo', {
+            signal: AbortSignal.timeout(5000)
+          });
+          const payload = await response.json();
+          if (payload?.ok) {
+            const info = payload.result || {};
+            telegramWebhook = {
+              configured: String(info.url || '').endsWith('/telegram'),
+              pendingUpdates: Number(info.pending_update_count || 0),
+              lastError: info.last_error_message || null,
+              lastErrorDate: info.last_error_date || null
+            };
+          } else telegramWebhook = { error: 'Telegram getWebhookInfo failed' };
+        } catch { telegramWebhook = { error: 'Telegram API is unreachable from Worker' }; }
+      }
+      const configured = {
+        telegramToken: Boolean(env.TELEGRAM_BOT_TOKEN),
+        webhookSecret: Boolean(env.TELEGRAM_WEBHOOK_SECRET),
+        regcloudApiKey: Boolean(env.REGCLOUD_API_KEY),
+        queue: Boolean(env.BOT_UPDATES && typeof env.BOT_UPDATES.send === 'function')
+      };
+      return json({ status: database ? 'ok' : 'error', database, configured, telegramWebhook }, database ? 200 : 503);
     }
     if (request.method !== 'POST' || url.pathname !== '/telegram') return json({ error: 'Not found' }, 404);
     const supplied = request.headers.get('X-Telegram-Bot-Api-Secret-Token');
     if (!env.TELEGRAM_WEBHOOK_SECRET || !safeEqual(supplied, env.TELEGRAM_WEBHOOK_SECRET)) return json({ error: 'Forbidden' }, 403);
-    if (!env.TELEGRAM_BOT_TOKEN || !env.REGCLOUD_API_KEY || !env.DB) return json({ error: 'Worker not configured' }, 503);
+    // Commands such as /start and /id do not depend on REG.RU AI.
+    // Keep the webhook alive even when the model API key is temporarily absent.
+    if (!env.TELEGRAM_BOT_TOKEN || !env.DB) return json({ error: 'Worker not configured' }, 503);
     let update;
     try { update = await request.json(); } catch { return json({ error: 'Invalid JSON' }, 400); }
     if (!Number.isInteger(update && update.update_id)) return json({ error: 'Invalid update' }, 400);
@@ -520,9 +547,14 @@ export default {
         console.error('Queue update processing failed:', error?.stack || error);
         const update = message.body || {};
         const chatId = update.message?.chat?.id || update.callback_query?.message?.chat?.id;
+        if (Number(message.attempts || 1) === 1 && chatId && env.TELEGRAM_BOT_TOKEN) {
+          const detail = String(error?.message || error || 'Неизвестная ошибка').slice(0, 700);
+          await sendText(env.TELEGRAM_BOT_TOKEN, chatId,
+            '⚠️ Не удалось обработать обновление. Повторяю попытку.\n\nПричина: ' + detail).catch(() => {});
+        }
         if (Number(message.attempts || 0) >= 5 && chatId && env.TELEGRAM_BOT_TOKEN) {
           await sendText(env.TELEGRAM_BOT_TOKEN, chatId,
-            '⚠️ Не удалось обработать обновление после нескольких попыток. Попробуй отправить сообщение ещё раз.',
+            '❌ Повторные попытки исчерпаны. Проверь /health Worker и попробуй отправить команду ещё раз.',
             { reply_markup: MENU }).catch(() => {});
         }
         message.retry({ delaySeconds: Math.min(60, Math.max(10, Number(message.attempts || 1) * 10)) });
