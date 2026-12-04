@@ -129,7 +129,7 @@ function formatGithubAuthError(response, data, tokenType) {
     retryAfter ? 'Retry-After: ' + retryAfter + ' сек.' : '',
     requestId ? 'GitHub request ID: ' + requestId : '',
     ...hints
-  ].filter(Boolean).join('\\n');
+  ].filter(Boolean).join('\n');
 }
 
 export async function getGithubConnectionStatus(token) {

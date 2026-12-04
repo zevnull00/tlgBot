@@ -161,8 +161,8 @@ async function handleCallback(env, cb) {
     try {
       const status = await getGithubConnectionStatus(env.GITHUB_TOKEN);
       const scopes = status.scopes ? status.scopes.split(',').map(x => x.trim()).join(', ') : 'список OAuth scopes не применяется или не передан';
-      const limit = status.rateLimitRemaining ? '\\nОстаток API-лимита: ' + status.rateLimitRemaining : '';
-      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\\nАккаунт: @' + status.login + '\\nТип токена: ' + status.tokenType + '\\nРазрешения: ' + scopes + limit, { reply_markup: MENU });
+      const limit = status.rateLimitRemaining ? '\nОстаток API-лимита: ' + status.rateLimitRemaining : '';
+      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\nАккаунт: @' + status.login + '\nТип токена: ' + status.tokenType + '\nРазрешения: ' + scopes + limit, { reply_markup: MENU });
     } catch (error) {
       return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 1400), { reply_markup: MENU });
     }
@@ -252,8 +252,9 @@ async function handleMessage(env, msg) {
   if (cmd === 'github') {
     try {
       const status = await getGithubConnectionStatus(env.GITHUB_TOKEN);
-      const scopes = status.scopes ? status.scopes.split(',').map(x => x.trim()).join(', ') : 'GitHub не передал список OAuth scopes';
-      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\nАккаунт: @' + status.login + '\nРазрешения токена: ' + scopes, { reply_markup: MENU });
+      const scopes = status.scopes ? status.scopes.split(',').map(x => x.trim()).join(', ') : 'список OAuth scopes не применяется или не передан';
+      const limit = status.rateLimitRemaining ? '\nОстаток API-лимита: ' + status.rateLimitRemaining : '';
+      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\nАккаунт: @' + status.login + '\nТип токена: ' + status.tokenType + '\nРазрешения: ' + scopes + limit, { reply_markup: MENU });
     } catch (error) {
       return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 1400), { reply_markup: MENU });
     }

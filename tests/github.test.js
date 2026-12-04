@@ -52,14 +52,14 @@ test('checks the GitHub token and returns only account login and scopes', async 
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     assert.equal(String(url), 'https://api.github.com/user');
-    assert.equal(options.headers.authorization, 'Bearer status-token');
+    assert.equal(options.headers.authorization, 'Bearer ghp-status-token');
     return new Response(JSON.stringify({ login: 'example-user', email: 'private@example.com' }), {
       status: 200,
       headers: { 'content-type': 'application/json', 'x-oauth-scopes': 'repo, workflow', 'x-ratelimit-remaining': '4999', 'x-github-request-id': 'ABC123' }
     });
   };
   try {
-    assert.deepEqual(await getGithubConnectionStatus('status-token'), {
+    assert.deepEqual(await getGithubConnectionStatus('ghp-status-token'), {
       login: 'example-user',
       tokenType: 'Personal Access Token (classic)',
       scopes: 'repo, workflow',
@@ -89,7 +89,7 @@ test('includes GitHub 403 diagnostics without exposing the token', async () => {
       () => getGithubConnectionStatus('ghp-secret-test-value'),
       error => {
         assert.match(error.message, /HTTP 403: Forbidden/);
-        assert.match(error.message, /Personal Access Token \\(classic\\)/);
+        assert.match(error.message, /Personal Access Token \(classic\)/);
         assert.match(error.message, /Исчерпан основной лимит/);
         assert.match(error.message, /REQ-403/);
         assert.doesNotMatch(error.message, /ghp-secret-test-value/);
