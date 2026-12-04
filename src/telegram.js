@@ -1,11 +1,20 @@
 const API_BASE = 'https://api.telegram.org';
 
 export async function telegramCall(token, method, payload = {}) {
-  const response = await fetch(`${API_BASE}/bot${token}/${method}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  let response;
+  try {
+    response = await fetch(`${API_BASE}/bot${token}/${method}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(12000),
+    });
+  } catch (error) {
+    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+      throw new Error('Telegram API не ответил за 12 секунд. Попробуй повторить действие.');
+    }
+    throw error;
+  }
 
   let data;
   try {
@@ -133,7 +142,15 @@ export async function downloadTelegramFile(token, fileId, maxBytes) {
     throw new Error(`Файл превышает лимит ${Math.floor(maxBytes / 1024 / 1024)} МБ.`);
   }
 
-  const response = await fetch(`${API_BASE}/file/bot${token}/${file.file_path}`);
+  let response;
+  try {
+    response = await fetch(`${API_BASE}/file/bot${token}/${file.file_path}`, { signal: AbortSignal.timeout(20000) });
+  } catch (error) {
+    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+      throw new Error('Telegram не успел передать файл за 20 секунд. Попробуй отправить его ещё раз.');
+    }
+    throw error;
+  }
   if (!response.ok) throw new Error(`Не удалось скачать файл из Telegram (${response.status}).`);
   const buffer = await response.arrayBuffer();
   if (buffer.byteLength > maxBytes) {
