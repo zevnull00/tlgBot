@@ -83,7 +83,7 @@ export function markdownToTelegramHtml(markdown) {
 }
 
 function splitTelegramHtml(html, limit = 3900) {
-  const tokens = String(html ?? '').match(/<[^>]+>|&(?:amp|lt|gt|quot|#39|#\\d+|#x[0-9a-f]+);|[^<&]+|[<&]/gi) || [];
+  const tokens = String(html ?? '').match(/<[^>]+>|&(?:amp|lt|gt|quot|#39|#\d+|#x[0-9a-f]+);|[^<&]+|[<&]/gi) || [];
   const chunks = [];
   let chunk = '';
   let visibleLength = 0;
@@ -104,7 +104,7 @@ function splitTelegramHtml(html, limit = 3900) {
       }
       chunk += token;
     } else if (token.startsWith('<')) {
-      const match = token.match(/^<([a-z]+)(?:\\s[^>]*)?>$/i);
+      const match = token.match(/^<([a-z]+)(?:\s[^>]*)?>$/i);
       chunk += token;
       if (match && !token.endsWith('/>')) {
         const name = match[1].toLowerCase();
