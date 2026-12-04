@@ -412,9 +412,9 @@ async function replyToUser(env, user, chat, msg) {
       '\\nТокены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens +
       '\\nПримерная стоимость: ' + (estimatedCost === null ? 'тариф модели не найден' : formatRub(estimatedCost));
     if (statusMessage && finalText.length < 3800) {
-      await editText(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id, finalText, { reply_markup: MENU });
+      await editText(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id, finalText);
     } else {
-      await sendText(env.TELEGRAM_BOT_TOKEN, chat, finalText, { reply_markup: MENU });
+      await sendText(env.TELEGRAM_BOT_TOKEN, chat, finalText);
       if (statusMessage) await deleteMessage(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id).catch(() => {});
     }
     answerSent = true;
