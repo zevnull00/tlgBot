@@ -106,3 +106,19 @@ test('caches the REG.RU model catalogue between requests', async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test('preserves structured REG.RU tool_calls as a GitHub tool envelope', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: null, tool_calls: [{
+      type: 'function', function: { name: 'github_api', arguments: '{"method":"GET","path":"/user/repos"}' }
+    }] }, finish_reason: 'tool_calls' }],
+    usage: { prompt_tokens: 3, completion_tokens: 4 }
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  try {
+    const result = await createCompletion('api-key', { model: 'test-model', messages: [{ role: 'user', content: 'list repos' }] });
+    assert.match(result.answer, /<github_tool_call>/);
+    assert.match(result.answer, /"path":"\\\\/user\\\\/repos"/);
+  } finally { globalThis.fetch = originalFetch; }
+});
