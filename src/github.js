@@ -52,7 +52,8 @@ export function parseGithubToolCall(content) {
 export function sanitizeAssistantText(content) {
   const clean = String(content || '')
     .replace(/<\|start\|>\s*assistant\s*(?:<\|channel\|>[^<\r\n]+)?\s*<\|message\|>/gi, '')
-    .replace(/<\|(?:channel\|>(?:analysis|commentary|final|justify|confidence|summary|complete|notification)|im_end\||fim_suffix\||end\||call\|)>/gi, '')
+    .replace(/<\|channel\|>(?:analysis|commentary|final|justify|confidence|summary|complete|notification)\b/gi, '')
+    .replace(/<\|(?:im_end|fim_suffix|end|call)\|>/gi, '')
     .replace(/<\|(?:start|message)\|>/gi, '').trim();
   if (!clean || /<\/?github_tool_call\b|<\|(?:start|message|channel|call|analysis|commentary|final|im_end|fim_suffix)\|>|\bto=github(?:_api|_tool_call)\b/i.test(clean)) return null;
   if (/\{\s*["']method["']\s*:\s*["'](?:GET|POST|PUT|PATCH|DELETE)["'][\s\S]{0,300}["']path["']\s*:/i.test(clean)) return null;
