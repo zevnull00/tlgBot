@@ -76,12 +76,12 @@ function extractAssistantText(data, { includeToolCalls = true } = {}) {
     for (const call of (Array.isArray(message?.tool_calls) ? message.tool_calls : [])) {
       const args = call?.function?.arguments ?? call?.arguments ?? '';
       const payload = typeof args === 'string' ? args.trim() : JSON.stringify(args);
-      if (payload) parts.push('<github_tool_call>\\n' + payload + '\\n</github_tool_call>');
+      if (payload) parts.push('<github_tool_call>\n' + payload + '\n</github_tool_call>');
     }
     if (message?.function_call?.arguments) {
       const args = message.function_call.arguments;
       const payload = typeof args === 'string' ? args.trim() : JSON.stringify(args);
-      if (payload) parts.push('<github_tool_call>\\n' + payload + '\\n</github_tool_call>');
+      if (payload) parts.push('<github_tool_call>\n' + payload + '\n</github_tool_call>');
     }
   }
   if (parts.length) return parts.join('\n').trim();

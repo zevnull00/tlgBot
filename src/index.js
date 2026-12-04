@@ -242,7 +242,7 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
       for (const toolResult of toolResults) {
         messages.push({
           role: 'user',
-          content: '[Результат GitHub-инструмента]\\n' + toolResult.content
+          content: '[Результат GitHub-инструмента]\n' + toolResult.content
         });
       }
       if (parsed.malformedCount) {

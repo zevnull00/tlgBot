@@ -424,7 +424,7 @@ export function toLegacyToolMessages(messages) {
       const blocks = message.tool_calls.map(call => {
         const rawArgs = call?.function?.arguments ?? call?.arguments ?? '{}';
         const payload = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs);
-        return '<github_tool_call>\\n' + String(payload || '{}') + '\\n</github_tool_call>';
+        return '<github_tool_call>\n' + String(payload || '{}') + '\n</github_tool_call>';
       });
       const content = [message.content, ...blocks].filter(value => typeof value === 'string' && value.trim()).join('\n');
       legacy.push({ role: 'assistant', content });
