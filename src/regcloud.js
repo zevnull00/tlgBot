@@ -1,15 +1,23 @@
 const BASE_URL = 'https://ai.reg.cloud/v1';
 
-async function apiRequest(apiKey, path, options = {}) {
-  const response = await fetch(`${BASE_URL}${path}`, {
-    ...options,
-    signal: options.signal || AbortSignal.timeout(90000),
-    headers: {
-      authorization: `Bearer ${apiKey}`,
-      'content-type': 'application/json',
-      ...(options.headers || {}),
-    },
-  });
+async function apiRequest(apiKey, path, options = {}, timeoutMs = 60000) {
+  let response;
+  try {
+    response = await fetch(`${BASE_URL}${path}`, {
+      ...options,
+      signal: options.signal || AbortSignal.timeout(timeoutMs),
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        'content-type': 'application/json',
+        ...(options.headers || {}),
+      },
+    });
+  } catch (error) {
+    if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timed out|timeout/i.test(String(error?.message || ''))) {
+      throw new Error(`REG.RU не ответил за ${Math.ceil(timeoutMs / 1000)} секунд. Запрос остановлен, чтобы бот не зависал бесконечно.`);
+    }
+    throw error;
+  }
 
   const raw = await response.text();
   let data;
@@ -27,14 +35,14 @@ async function apiRequest(apiKey, path, options = {}) {
 }
 
 export async function getModels(apiKey) {
-  const data = await apiRequest(apiKey, '/models', { method: 'GET' });
+  const data = await apiRequest(apiKey, '/models', { method: 'GET' }, 20000);
   if (!Array.isArray(data?.data)) throw new Error('REG.RU вернул неожиданный список моделей.');
   return data.data
     .filter((item) => item && typeof item.id === 'string' && item.id.length > 0)
     .map((item) => ({ id: item.id, name: item.name || item.id }));
 }
 
-export async function createCompletion(apiKey, { model, messages, maxTokens = 2500, temperature = 0.6 }) {
+export async function createCompletion(apiKey, { model, messages, maxTokens = 2500, temperature = 0.6, timeoutMs = 60000 }) {
   const data = await apiRequest(apiKey, '/chat/completions', {
     method: 'POST',
     body: JSON.stringify({
@@ -44,7 +52,7 @@ export async function createCompletion(apiKey, { model, messages, maxTokens = 25
       temperature,
       stream: false,
     }),
-  });
+  }, timeoutMs);
 
   const choice = data?.choices?.[0];
   const content = choice?.message?.content;
