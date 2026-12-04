@@ -59,21 +59,21 @@ export function markdownToTelegramHtml(markdown) {
 
   // Telegram HTML has no table element. Convert Markdown tables into
   // compact, mobile-friendly labeled rows before applying inline formatting.
-  text = text.replace(/(?:^|\\n)([ \\t]*\\|[^\\n]*\\|[ \\t]*\\n)([ \\t]*\\|[ \\t]*:?-{3,}:?[ \\t]*(?:\\|[ \\t]*:?-{3,}:?[ \\t]*)+\\|?[ \\t]*\\n)((?:[ \\t]*\\|[^\\n]*\\|?[ \\t]*(?:\\n|$))+)/g,
+  text = text.replace(/(?:^|\n)([ \t]*\|[^\n]*\|[ \t]*\n)([ \t]*\|[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*\n)((?:[ \t]*\|[^\n]*\|?[ \t]*(?:\n|$))+)/g,
     (match, headerLine, _separatorLine, bodyLines) => {
-      const cells = line => line.trim().replace(/^\\|/, '').replace(/\\|$/, '').split('|').map(cell => cell.trim());
+      const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
       const headers = cells(headerLine);
-      const rows = bodyLines.trimEnd().split('\\n').filter(line => line.includes('|')).map(cells);
+      const rows = bodyLines.trimEnd().split('\n').filter(line => line.includes('|')).map(cells);
       if (headers.length < 2 || !rows.length) return match;
       const rendered = rows.map(row => {
         const label = row[0] || 'Строка';
         const details = headers.slice(1).map((header, index) => {
           const value = row[index + 1] || '—';
           return '• **' + header + ':** ' + value;
-        }).join('\\n');
-        return '**' + label + '**' + (details ? '\\n' + details : '');
+        }).join('\n');
+        return '**' + label + '**' + (details ? '\n' + details : '');
       });
-      return '\\n' + rendered.join('\\n\\n') + '\\n';
+      return '\n' + rendered.join('\n\n') + '\n';
     });
 
   // Only allow ordinary web and mail links in Markdown link syntax.
