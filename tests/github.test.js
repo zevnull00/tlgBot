@@ -226,3 +226,104 @@ test('extracts multiple GitHub tool calls and marks malformed blocks unsafe', ()
   assert.equal(sanitizeAssistantText('<github_tool_call>{}</github_tool_call>'), null);
   assert.equal(sanitizeAssistantText('<|start|>assistant<|channel|>final<|message|>Done<|end|>'), 'Done');
 });
+
+
+test('reuses one downloaded raw file across different line ranges in the same agent task', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  const source = Array.from({ length: 220 }, (_, index) => 'line ' + (index + 1)).join('\n');
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    return new Response(source, {
+      status: 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8' }
+    });
+  };
+
+  try {
+    const cache = new Map();
+    const first = JSON.parse(await executeGithubRequest('token', {
+      method: 'GET',
+      path: '/repos/owner/repo/contents/src/index.js?ref=main&start_line=1&end_line=100'
+    }, cache));
+    const second = JSON.parse(await executeGithubRequest('token', {
+      method: 'GET',
+      path: '/repos/owner/repo/contents/src/index.js?ref=main&start_line=101&end_line=180'
+    }, cache));
+
+    assert.equal(fetchCalls, 1);
+    assert.equal(first.data.content.split('\n')[0], 'line 1');
+    assert.equal(first.data.content.split('\n').at(-1), 'line 100');
+    assert.equal(second.data.content.split('\n')[0], 'line 101');
+    assert.equal(second.data.content.split('\n').at(-1), 'line 180');
+    assert.equal(second.data.total_lines, 220);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('deduplicates concurrent reads of the same raw source file', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    await new Promise(resolve => setTimeout(resolve, 15));
+    return new Response('one\ntwo\nthree', {
+      status: 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8' }
+    });
+  };
+
+  try {
+    const cache = new Map();
+    const [first, second] = await Promise.all([
+      executeGithubRequest('token', {
+        method: 'GET',
+        path: '/repos/owner/repo/contents/src/shared.js?ref=main&start_line=1&end_line=2'
+      }, cache),
+      executeGithubRequest('token', {
+        method: 'GET',
+        path: '/repos/owner/repo/contents/src/shared.js?ref=main&start_line=2&end_line=3'
+      }, cache)
+    ]);
+    assert.equal(fetchCalls, 1);
+    assert.equal(JSON.parse(first).data.content, 'one\ntwo');
+    assert.equal(JSON.parse(second).data.content, 'two\nthree');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('executes independent structured GitHub calls concurrently and preserves response order', async () => {
+  const originalFetch = globalThis.fetch;
+  let active = 0;
+  let maxActive = 0;
+  globalThis.fetch = async url => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    const path = new URL(url).pathname;
+    const wait = path.endsWith('/one') ? 30 : 10;
+    await new Promise(resolve => setTimeout(resolve, wait));
+    active -= 1;
+    return new Response(JSON.stringify({ path }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    });
+  };
+
+  try {
+    const results = await executeGithubToolCalls('token', [
+      { id: 'call-one', function: { name: 'github_api', arguments: JSON.stringify({ method: 'GET', path: '/one' }) } },
+      { id: 'call-two', function: { name: 'github_api', arguments: JSON.stringify({ method: 'GET', path: '/two' }) } },
+      { id: 'call-three', function: { name: 'github_api', arguments: JSON.stringify({ method: 'GET', path: '/three' }) } }
+    ], { concurrency: 3 });
+
+    assert.equal(maxActive, 3);
+    assert.deepEqual(results.map(item => item.tool_call_id), ['call-one', 'call-two', 'call-three']);
+    assert.ok(JSON.parse(results[0].content).data.path.endsWith('/one'));
+    assert.ok(JSON.parse(results[1].content).data.path.endsWith('/two'));
+    assert.ok(JSON.parse(results[2].content).data.path.endsWith('/three'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

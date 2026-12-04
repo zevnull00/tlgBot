@@ -6,18 +6,21 @@ const MAX_FILE_CHUNK_LINES = 180;
 export const GITHUB_AGENT_INSTRUCTIONS = [
   'Ты — агент с прямым доступом к GitHub аккаунту пользователя через GitHub REST API.',
   'Если задача требует GitHub, самостоятельно исследуй репозитории и выполняй необходимые действия через API.',
-  'Доступен весь GitHub API, разрешённый токеном пользователя: репозитории, код, ветки, коммиты, PR, issues, Actions, настройки и другие ресурсы.',
-  'Для вызова API верни только блок следующего формата, без пояснений:',
+  'Доступен GitHub API в пределах разрешений токена пользователя.',
+  'При наличии нативного инструмента github_api вызывай GitHub структурированно. Если провайдер не поддерживает tools или сообщения role=tool, используй резервный XML-протокол <github_tool_call> с JSON внутри.',
+  'Если нативный инструмент недоступен, верни только блок следующего формата, без пояснений:',
   '<github_tool_call>',
   '{"method":"GET","path":"/user/repos?per_page=100"}',
   '</github_tool_call>',
   'Допустимые method: GET, POST, PUT, PATCH, DELETE. path — путь API относительно https://api.github.com, обязательно начинается с /. body — JSON-объект для POST/PUT/PATCH, если нужен.',
-  'После получения результата продолжай работу: можешь вызвать API ещё раз, проверить результат, внести изменения. Не утверждай, что действие выполнено, пока API не подтвердил успех.',
-  'Для чтения исходников используй GET /repos/{owner}/{repo}/contents/{path}?ref=main&start_line=1&end_line=120. Worker вернёт обычный текст файла, декодированный из GitHub API, а не обрезанный base64/JSON. Читай большие файлы диапазонами по 100–180 строк; если ответ помечен truncated, запроси меньший диапазон. Для дерева репозитория используй GET /repos/{owner}/{repo}/git/trees/main?recursive=1.',
-  'Для изменения файлов сначала прочитай весь нужный файл диапазонами и получи sha через обычный Contents API (маленькие файлы можно читать целиком), затем используй PUT /repos/{owner}/{repo}/contents/{path}; для создания веток и коммитов можешь использовать Git Data API. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
+  'После получения результата продолжай работу: проверяй результаты и выполняй следующие необходимые действия. Не утверждай, что действие выполнено, пока API не подтвердил успех.',
+  'Для первичного аудита репозитория сначала один раз получи GET /repos/{owner}/{repo}/git/trees/{branch}?recursive=1 и изучи имена и размеры файлов. Затем читай README, package/config, entrypoint и только связанные с задачей модули. Не перечитывай уже полученные файлы и диапазоны.',
+  'Для чтения исходников используй GET /repos/{owner}/{repo}/contents/{path}?ref={branch}&start_line=1&end_line=180. Большие файлы читай диапазонами; Worker кэширует сырой текст файла на время одной задачи, поэтому разные диапазоны одного файла не должны повторно скачивать его из GitHub.',
+  'Когда доступны несколько независимых GitHub-запросов, вызывай их в одном ответе параллельно. Не делай параллельными зависимые операции: сначала дождись результата создания ветки/коммита, прежде чем использовать его SHA.',
+  'Для изменения файлов сначала прочитай весь нужный файл и получи sha, затем используй отдельную ветку и создавай Pull Request. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
   'Для Actions используй /repos/{owner}/{repo}/actions/runs и связанные endpoints.',
-  'Не выводи токены, секреты и заголовки авторизации. Не проси пользователя присылать токен.',
-  'Если GitHub не нужен для ответа, отвечай обычным текстом. Не выдавай блок вызова инструмента пользователю как обычный ответ.'
+  'Не удаляй репозитории, ветки, GitHub Secrets и не меняй настройки безопасности или права доступа без прямого указания пользователя. Не выводи токены, секреты и заголовки авторизации. Не проси пользователя присылать токен.',
+  'Если GitHub не нужен для ответа, отвечай обычным текстом. Не выдавай служебные вызовы инструмента пользователю как обычный ответ.'
 ].join('\n');
 
 const TOOL_BLOCK = /<github_tool_call>\s*([\s\S]*?)\s*<\/github_tool_call[}>]/gi;
@@ -62,7 +65,7 @@ export function sanitizeAssistantText(content) {
 
 const GITHUB_USER_AGENT = 'REG.AI-Telegram-Bot/1.0';
 
-export async function executeGithubRequest(token, input) {
+export async function executeGithubRequest(token, input, fileCache = new Map()) {
   const normalizedToken = String(token || '').trim();
   if (!normalizedToken) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
   const method = String(input?.method || 'GET').toUpperCase();
@@ -76,8 +79,8 @@ export async function executeGithubRequest(token, input) {
   const url = new URL(path, API_BASE);
   if (url.origin !== API_BASE) throw new Error('Разрешены только адреса api.github.com.');
 
-  // Read GitHub source files as decoded text and return a bounded line window.
-  // start_line/end_line are bot-only query parameters, stripped before the API call.
+  // Line range parameters are local-only. Cache the raw file by the actual
+  // Contents URL, so later ranges and in-flight duplicate requests reuse one fetch.
   const isContentsFile = method === 'GET' && /^\/repos\/[^/]+\/[^/]+\/contents\//.test(url.pathname);
   const requestedStart = Number(url.searchParams.get('start_line') || 1);
   const requestedEnd = Number(url.searchParams.get('end_line') || (requestedStart + MAX_FILE_CHUNK_LINES - 1));
@@ -85,6 +88,7 @@ export async function executeGithubRequest(token, input) {
     url.searchParams.delete('start_line');
     url.searchParams.delete('end_line');
   }
+
   const options = {
     method,
     headers: {
@@ -99,20 +103,52 @@ export async function executeGithubRequest(token, input) {
   if (['POST', 'PUT', 'PATCH'].includes(method) && input.body !== undefined && input.body !== null) {
     options.body = JSON.stringify(input.body);
   }
-  const response = await fetch(url.toString(), options);
-  const raw = await response.text();
-  if (!response.ok) {
-    let errorPayload = raw;
-    try { errorPayload = raw ? JSON.parse(raw) : null; } catch {}
-    const detail = errorPayload && typeof errorPayload === 'object'
-      ? errorPayload.message || JSON.stringify(errorPayload)
-      : String(errorPayload || response.statusText);
-    throw new Error('GitHub API HTTP ' + response.status + ': ' + String(detail).slice(0, 1200));
+
+  const cacheKey = isContentsFile ? url.toString() : null;
+  let responseData;
+  if (isContentsFile && fileCache.has(cacheKey)) {
+    responseData = await fileCache.get(cacheKey);
+  } else {
+    const pending = (async () => {
+      const response = await fetch(url.toString(), options);
+      const raw = await response.text();
+      if (!response.ok) {
+        let errorPayload = raw;
+        try { errorPayload = raw ? JSON.parse(raw) : null; } catch {}
+        const detail = errorPayload && typeof errorPayload === 'object'
+          ? errorPayload.message || JSON.stringify(errorPayload)
+          : String(errorPayload || response.statusText);
+        const error = new Error('GitHub API HTTP ' + response.status + ': ' + String(detail).slice(0, 1200));
+        error.status = response.status;
+        throw error;
+      }
+      return {
+        status: response.status,
+        headers: Array.from(response.headers.entries()),
+        raw
+      };
+    })();
+
+    if (isContentsFile) fileCache.set(cacheKey, pending);
+    try {
+      responseData = await pending;
+      const responseHeaders = new Headers(responseData.headers);
+      if (isContentsFile && !(responseHeaders.get('content-type') || '').includes('json')) {
+        fileCache.set(cacheKey, responseData);
+      } else if (isContentsFile) {
+        fileCache.delete(cacheKey);
+      }
+    } catch (error) {
+      if (isContentsFile && fileCache.get(cacheKey) === pending) fileCache.delete(cacheKey);
+      throw error;
+    }
   }
 
-  const contentType = response.headers.get('content-type') || '';
+  // Never synthesize a replacement Response: preserve pagination and auth headers.
+  const responseHeaders = new Headers(responseData.headers);
+  const contentType = responseHeaders.get('content-type') || '';
   if (isContentsFile && !contentType.includes('json')) {
-    const allLines = raw.split(/\r?\n/);
+    const allLines = responseData.raw.split(/\r?\n/);
     const startLine = Math.max(1, Number.isFinite(requestedStart) ? Math.floor(requestedStart) : 1);
     const endLine = Math.max(startLine, Math.min(
       Number.isFinite(requestedEnd) ? Math.floor(requestedEnd) : startLine + MAX_FILE_CHUNK_LINES - 1,
@@ -130,7 +166,7 @@ export async function executeGithubRequest(token, input) {
     }
     const actualEnd = included ? startLine + included - 1 : startLine - 1;
     return JSON.stringify({
-      status: response.status,
+      status: responseData.status,
       data: {
         path: url.pathname,
         start_line: startLine,
@@ -144,21 +180,21 @@ export async function executeGithubRequest(token, input) {
     });
   }
 
-  let payload = raw;
-  try { payload = raw ? JSON.parse(raw) : null; } catch {}
-  const nextLink = response.headers.get('link') || '';
+  let payload = responseData.raw;
+  try { payload = responseData.raw ? JSON.parse(responseData.raw) : null; } catch {}
+  const nextLink = responseHeaders.get('link') || '';
   const nextMatch = nextLink.match(/<([^>]+)>;\s*rel="next"/);
   let result = {
-    status: response.status,
+    status: responseData.status,
     data: payload,
-    ...(response.headers.get('x-oauth-scopes') ? { token_scopes: response.headers.get('x-oauth-scopes') } : {}),
+    ...(responseHeaders.get('x-oauth-scopes') ? { token_scopes: responseHeaders.get('x-oauth-scopes') } : {}),
     ...(nextMatch ? { next_page: new URL(nextMatch[1]).pathname + new URL(nextMatch[1]).search } : {})
   };
   let output = JSON.stringify(result);
   if (output.length > MAX_RESPONSE_CHARS) {
     const serializedData = JSON.stringify(payload);
     output = JSON.stringify({
-      status: response.status,
+      status: responseData.status,
       truncated: true,
       data_excerpt: serializedData.slice(0, MAX_RESPONSE_CHARS - 600),
       ...(result.next_page ? { next_page: result.next_page } : {}),
@@ -345,3 +381,79 @@ export async function getGithubConnectionStatus(token) {
     requestId: response.headers.get('x-github-request-id') || ''
   };
 }
+
+
+/** Execute independent structured GitHub calls concurrently, preserving original order. */
+export async function executeGithubToolCalls(token, calls, {
+  fileCache = new Map(),
+  concurrency = 4
+} = {}) {
+  const safeConcurrency = Math.max(1, Math.min(4, Math.floor(Number(concurrency) || 4)));
+  const results = new Array(calls.length);
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(safeConcurrency, calls.length) }, async () => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= calls.length) return;
+      const call = calls[index] || {};
+      const fn = call.function || {};
+      let output;
+      try {
+        const rawArgs = fn.arguments ?? call.arguments ?? '{}';
+        const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs;
+        output = await executeGithubRequest(token, args, fileCache);
+      } catch (error) {
+        output = JSON.stringify({ error: String(error?.message || error).slice(0, 1200) });
+      }
+      results[index] = {
+        role: 'tool',
+        tool_call_id: String(call.id || ('github-' + (index + 1))),
+        name: String(fn.name || call.name || 'github_api'),
+        content: String(output).slice(0, 12000)
+      };
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+export function toLegacyToolMessages(messages) {
+  const legacy = [];
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (message?.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+      const blocks = message.tool_calls.map(call => {
+        const rawArgs = call?.function?.arguments ?? call?.arguments ?? '{}';
+        const payload = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs);
+        return '<github_tool_call>\\n' + String(payload || '{}') + '\\n</github_tool_call>';
+      });
+      const content = [message.content, ...blocks].filter(value => typeof value === 'string' && value.trim()).join('\n');
+      legacy.push({ role: 'assistant', content });
+    } else if (message?.role === 'tool') {
+      legacy.push({
+        role: 'user',
+        content: '[Результат GitHub-инструмента' + (message.name ? ' ' + message.name : '') + ']\\n' + String(message.content || '')
+      });
+    } else {
+      legacy.push(message);
+    }
+  }
+  return legacy;
+}
+
+export const GITHUB_TOOLS = [{
+  type: 'function',
+  function: {
+    name: 'github_api',
+    description: 'Выполнить один запрос к GitHub REST API от имени пользователя. Используй для чтения репозиториев, дерева и файлов, поиска кода, веток, коммитов, pull requests, issues и GitHub Actions. Для изменения кода используй отдельную ветку и создавай Pull Request. Не удаляй репозитории и не меняй настройки безопасности без прямого указания пользователя.',
+    parameters: {
+      type: 'object',
+      properties: {
+        method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], description: 'HTTP-метод GitHub API' },
+        path: { type: 'string', description: 'Относительный путь API, начинающийся с /, например /repos/owner/repo/git/trees/main?recursive=1' },
+        body: { type: 'object', description: 'JSON-тело запроса для POST, PUT или PATCH' }
+      },
+      required: ['method', 'path'],
+      additionalProperties: false
+    }
+  }
+}];

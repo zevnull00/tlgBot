@@ -29,7 +29,10 @@ async function apiRequest(apiKey, path, options = {}, timeoutMs = 60000) {
 
   if (!response.ok) {
     const detail = data?.error?.message || data?.message || ('HTTP ' + response.status);
-    throw new Error(String(detail).slice(0, 400));
+    const error = new Error(String(detail).slice(0, 400));
+    error.status = response.status;
+    error.payload = data;
+    throw error;
   }
   return data;
 }
@@ -59,7 +62,7 @@ export async function getModels(apiKey) {
   }
 }
 
-function extractAssistantText(data) {
+function extractAssistantText(data, { includeToolCalls = true } = {}) {
   const choice = data?.choices?.[0], message = choice?.message;
   const content = message?.content ?? choice?.text ?? data?.output_text ?? '';
   const parts = [];
@@ -69,15 +72,17 @@ function extractAssistantText(data) {
       .filter(Boolean).join('\n').trim();
     if (value) parts.push(value);
   } else if (typeof content?.text === 'string' && content.text.trim()) parts.push(content.text.trim());
-  for (const call of (Array.isArray(message?.tool_calls) ? message.tool_calls : [])) {
-    const args = call?.function?.arguments ?? call?.arguments ?? '';
-    const payload = typeof args === 'string' ? args.trim() : JSON.stringify(args);
-    if (payload) parts.push('<github_tool_call>\\n' + payload + '\\n</github_tool_call>');
-  }
-  if (message?.function_call?.arguments) {
-    const args = message.function_call.arguments;
-    const payload = typeof args === 'string' ? args.trim() : JSON.stringify(args);
-    if (payload) parts.push('<github_tool_call>\\n' + payload + '\\n</github_tool_call>');
+  if (includeToolCalls) {
+    for (const call of (Array.isArray(message?.tool_calls) ? message.tool_calls : [])) {
+      const args = call?.function?.arguments ?? call?.arguments ?? '';
+      const payload = typeof args === 'string' ? args.trim() : JSON.stringify(args);
+      if (payload) parts.push('<github_tool_call>\\n' + payload + '\\n</github_tool_call>');
+    }
+    if (message?.function_call?.arguments) {
+      const args = message.function_call.arguments;
+      const payload = typeof args === 'string' ? args.trim() : JSON.stringify(args);
+      if (payload) parts.push('<github_tool_call>\\n' + payload + '\\n</github_tool_call>');
+    }
   }
   if (parts.length) return parts.join('\n').trim();
   if (typeof message?.refusal === 'string' && message.refusal.trim()) return message.refusal.trim();
@@ -99,49 +104,111 @@ function describeEmptyCompletion(data, model) {
   ].join('\n');
 }
 
+function isToolProtocolUnsupported(error) {
+  if (![400, 422].includes(Number(error?.status))) return false;
+  return /\\btools?\\b|tool_choice|function.call|role.{0,30}tool|unsupported.{0,30}(parameter|field)|unknown.{0,30}(parameter|field)|extra_forbidden/i
+    .test(String(error?.message || ''));
+}
+
+function legacyToolMessages(messages) {
+  const output = [];
+  for (const message of Array.isArray(messages) ? messages : []) {
+    if (message?.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+      const blocks = message.tool_calls.map(call => {
+        const rawArgs = call?.function?.arguments ?? call?.arguments ?? '{}';
+        const payload = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs);
+        return '<github_tool_call>\\n' + String(payload || '{}') + '\\n</github_tool_call>';
+      });
+      const content = [message.content, ...blocks].filter(value => typeof value === 'string' && value.trim()).join('\n');
+      output.push({ role: 'assistant', content });
+    } else if (message?.role === 'tool') {
+      output.push({
+        role: 'user',
+        content: '[Результат GitHub-инструмента' + (message.name ? ' ' + message.name : '') + ']\\n' + String(message.content || '')
+      });
+    } else {
+      output.push(message);
+    }
+  }
+  return output;
+}
+
+export function toLegacyToolMessages(messages) {
+  return legacyToolMessages(messages);
+}
+
 export async function createCompletion(apiKey, {
   model,
   messages,
   maxTokens = 2500,
   temperature = 0.6,
-  timeoutMs = 60000
+  timeoutMs = 60000,
+  tools = undefined,
+  toolChoice = 'auto'
 }) {
   let lastData = null;
   const startedAt = Date.now();
+  let nativeToolsActive = Array.isArray(tools) && tools.length > 0;
+  let requestMessages = messages;
+  let toolMode = nativeToolsActive ? 'native' : 'legacy';
 
-  // Provider occasionally returns an empty assistant content field; retry once
-  // with an explicit instruction instead of failing the whole Telegram update.
+  // An empty content field is valid when the model returned structured tool calls.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const attemptMessages = attempt === 0
-      ? messages
+      ? requestMessages
       : [
-          ...messages,
+          ...requestMessages,
           {
             role: 'user',
-            content: 'Предыдущая генерация завершилась без текста. Повтори исходную задачу и верни содержательный ответ. Если требуется вызов GitHub-инструмента, верни корректный блок <github_tool_call> с JSON внутри.'
+            content: 'Предыдущая генерация завершилась без текста. Повтори исходную задачу и верни содержательный ответ. При необходимости используй доступный формат GitHub-инструмента.'
           }
         ];
 
-    lastData = await apiRequest(apiKey, '/chat/completions', {
-      method: 'POST',
-      body: JSON.stringify({
-        model,
-        messages: attemptMessages,
-        max_tokens: Math.min(4000, attempt === 0 ? maxTokens : Math.max(maxTokens, 2200)),
-        temperature: attempt === 0 ? temperature : Math.min(temperature, 0.2),
-        stream: false,
-      }),
-    }, Math.max(1000, timeoutMs - (Date.now() - startedAt)));
+    const payload = {
+      model,
+      messages: attemptMessages,
+      max_tokens: Math.min(4000, attempt === 0 ? maxTokens : Math.max(maxTokens, 2200)),
+      temperature: attempt === 0 ? temperature : Math.min(temperature, 0.2),
+      stream: false
+    };
+    if (nativeToolsActive) {
+      payload.tools = tools;
+      payload.tool_choice = toolChoice;
+    }
 
-    const answer = extractAssistantText(lastData);
-    if (answer) {
+    try {
+      lastData = await apiRequest(apiKey, '/chat/completions', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      }, Math.max(1000, timeoutMs - (Date.now() - startedAt)));
+    } catch (error) {
+      // REG.RU's public docs establish Chat Completions compatibility, but do not
+      // specify tools/role=tool. Retry only schema incompatibilities as legacy.
+      if (nativeToolsActive && isToolProtocolUnsupported(error)) {
+        nativeToolsActive = false;
+        toolMode = 'legacy';
+        requestMessages = legacyToolMessages(messages);
+        attempt = -1;
+        continue;
+      }
+      throw error;
+    }
+
+    const choice = lastData?.choices?.[0];
+    const message = choice?.message || {};
+    const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    const answer = extractAssistantText(lastData, { includeToolCalls: !nativeToolsActive });
+    if (answer || (nativeToolsActive && toolCalls.length)) {
       return {
         answer,
+        message,
+        toolCalls,
+        toolMode,
         usage: {
           promptTokens: Number(lastData?.usage?.prompt_tokens || 0),
           completionTokens: Number(lastData?.usage?.completion_tokens || 0),
-          totalTokens: Number(lastData?.usage?.total_tokens || 0),
-        },
+          totalTokens: Number(lastData?.usage?.total_tokens || 0)
+        }
       };
     }
   }
