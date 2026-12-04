@@ -210,6 +210,7 @@ async function getMessageContent(env, msg) {
 }
 async function replyToUser(env, user, chat, msg) {
   let statusMessage = null;
+  let answerSent = false;
   let lastStatus = '';
 
   const setStatus = async (text, extra = {}) => {
@@ -282,15 +283,18 @@ async function replyToUser(env, user, chat, msg) {
 
     await sendText(env.TELEGRAM_BOT_TOKEN, chat, answer.answer + '\n\n— ' + (conversation.model_id || user.selected_model) +
       '\nТокены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens, { reply_markup: MENU });
-    await setStatus('✅ Готово. Ответ отправлен.', { reply_markup: MENU });
+    answerSent = true;
+    await setStatus('✅ Готово. Ответ отправлен.', { reply_markup: MENU })
+      .catch(error => console.warn('Telegram completion status update failed:', error?.message || error));
   } catch (error) {
+    if (answerSent) return;
     const detail = String(error?.message || error || 'Неизвестная ошибка').slice(0, 1800);
     console.error('Agent request failed:', error?.stack || detail);
     const failure = '❌ Не удалось обработать запрос.\n\n' + detail;
     try {
       await setStatus(failure, { reply_markup: MENU });
     } catch {
-      await sendText(env.TELEGRAM_BOT_TOKEN, chat, failure, { reply_markup: MENU }).catch(() => {});
+      await sendText(env.TELEGRAM_BOT_TOKEN, chat, failure, { reply_markup: MENU });
     }
   }
 }
