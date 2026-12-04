@@ -18,7 +18,7 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
   'Для чтения исходников предпочитай github_read_files: передавай несколько путей и branch или commit SHA. Worker разрешает ветку в commit SHA, кэширует содержимое небольших файлов в D1 между задачами и использует ключ repo+commit SHA+path, поэтому при неизменном commit повторное скачивание не требуется. Большие файлы читай диапазонами start_line/end_line; внутри одной задачи диапазоны используют общий raw cache.',
   'Когда доступны несколько независимых GitHub-запросов, вызывай их в одном ответе параллельно. Не делай параллельными зависимые операции: сначала дождись результата создания ветки/коммита, прежде чем использовать его SHA.',
   'Для пакетного чтения нескольких исходников в одном шаге используй github_read_files: передай repository, ref и массив paths. Он параллельно загрузит файлы и вернёт содержимое с диапазонами строк.',
-  'Для пакетной записи нескольких файлов одним коммитом используй github_commit_files: передай repository, base_branch, branch_name, commit_message, files и pull_request. Инструмент создаёт Git tree/commit/ref и при необходимости Pull Request; не создавай отдельный Contents API commit на каждый файл.',
+  'Для пакетной записи нескольких файлов одним коммитом используй github_commit_files: передай repository, base_branch, branch_name, commit_message, files и pull_request. Если github_read_files вернул commit_sha, передай его как base_sha, чтобы запись была основана на том же снимке и не перезаписывала незамеченные изменения из более нового commit. Инструмент создаёт Git tree/commit/ref и при необходимости Pull Request; не создавай отдельный Contents API commit на каждый файл.',
   'Если провайдер не поддерживает нативные инструменты, XML fallback тоже поддерживает пакетные вызовы: <github_tool_call>{"tool":"github_read_files","arguments":{"repository":"owner/repo","paths":["README.md","src/index.js"]}}</github_tool_call> или github_commit_files с аналогичным объектом arguments. Для обычного REST-вызова используй method/path.',
   'Для изменения файлов сначала изучи необходимые файлы, затем используй отдельную ветку и создавай Pull Request. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
   'Для Actions используй /repos/{owner}/{repo}/actions/runs и связанные endpoints.',
@@ -439,7 +439,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
     try {
       const placeholders = normalized.map(() => '?').join(', ');
       const query = await db.prepare(
-        'SELECT path, content FROM github_file_cache WHERE repository = ? AND commit_sha = ? AND path IN (' + placeholders + ')'
+        'SELECT path, content FROM github_file_cache WHERE repository = ? AND commit_sha = ? AND cached_at >= datetime(\'now\', \'-14 days\') AND path IN (' + placeholders + ')'
       ).bind(repository, commitSha, ...normalized).all();
       for (const row of query.results || []) {
         if (typeof row.content === 'string') cachedByPath.set(row.path, row.content);
@@ -558,10 +558,14 @@ export async function executeGithubCommitFiles(token, args) {
     if (totalChars > 500000) throw new Error('Суммарный размер изменений превышает 500 000 символов.');
     return { path, mode: file.mode === '100755' ? '100755' : '100644', type: 'blob', content: file.content };
   });
-  const ref = parseGithubToolOutput(await executeGithubRequest(token, {
-    method: 'GET', path: '/repos/' + repository + '/git/ref/heads/' + encodeGithubPath(baseBranch)
-  }));
-  const parentSha = ref?.object?.sha;
+  let parentSha = String(args?.base_sha || '').trim();
+  if (parentSha && !/^[0-9a-f]{40}$/i.test(parentSha)) throw new Error('base_sha должен быть полным 40-символьным commit SHA.');
+  if (!parentSha) {
+    const ref = parseGithubToolOutput(await executeGithubRequest(token, {
+      method: 'GET', path: '/repos/' + repository + '/git/ref/heads/' + encodeGithubPath(baseBranch)
+    }));
+    parentSha = ref?.object?.sha;
+  }
   if (!parentSha) throw new Error('GitHub не вернул SHA базовой ветки.');
   const parent = parseGithubToolOutput(await executeGithubRequest(token, {
     method: 'GET', path: '/repos/' + repository + '/git/commits/' + encodeURIComponent(parentSha)
@@ -707,6 +711,7 @@ export const GITHUB_TOOLS = [
         properties: {
           repository: { type: 'string', description: 'owner/name' },
           base_branch: { type: 'string' },
+          base_sha: { type: 'string', description: 'Необязательный commit SHA из github_read_files, чтобы создать ветку от того же снимка репозитория.' },
           branch_name: { type: 'string', description: 'Новое уникальное имя ветки.' },
           commit_message: { type: 'string' },
           files: {
