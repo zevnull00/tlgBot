@@ -106,7 +106,7 @@ function describeEmptyCompletion(data, model) {
 
 function isToolProtocolUnsupported(error) {
   if (![400, 422].includes(Number(error?.status))) return false;
-  return /\\btools?\\b|tool_choice|function.call|role.{0,30}tool|unsupported.{0,30}(parameter|field)|unknown.{0,30}(parameter|field)|extra_forbidden/i
+  return /\btools?\b|tool_choice|function.call|role.{0,30}tool|unsupported.{0,30}(parameter|field)|unknown.{0,30}(parameter|field)|extra_forbidden/i
     .test(String(error?.message || ''));
 }
 
@@ -117,7 +117,7 @@ function legacyToolMessages(messages) {
       const blocks = message.tool_calls.map(call => {
         const rawArgs = call?.function?.arguments ?? call?.arguments ?? '{}';
         const payload = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs);
-        return '<github_tool_call>\\n' + String(payload || '{}') + '\\n</github_tool_call>';
+        return '<github_tool_call>\n' + String(payload || '{}') + '\n</github_tool_call>';
       });
       const content = [message.content, ...blocks].filter(value => typeof value === 'string' && value.trim()).join('\n');
       output.push({ role: 'assistant', content });

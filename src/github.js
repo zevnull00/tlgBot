@@ -409,7 +409,7 @@ export async function executeGithubToolCalls(token, calls, {
         role: 'tool',
         tool_call_id: String(call.id || ('github-' + (index + 1))),
         name: String(fn.name || call.name || 'github_api'),
-        content: String(output).slice(0, 12000)
+        content: String(output)
       };
     }
   });
