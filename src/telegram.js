@@ -52,33 +52,24 @@ export function markdownToTelegramHtml(markdown) {
   };
 
   // Protect code blocks and inline code before escaping and applying emphasis.
-  text = text.replace(/\x60{3}(?:[a-zA-Z0-9_+-]+)?[ \t]*
-([\s\S]*?)(?:
-\x60{3}|\x60{3}|$)/g,
+  text = text.replace(/\x60{3}(?:[a-zA-Z0-9_+-]+)?[ \t]*\n([\s\S]*?)(?:\n\x60{3}|\x60{3}|$)/g,
     (_match, code) => protect('<pre>' + escapeHtml(code) + '</pre>'));
-  text = text.replace(/\x60([^\x60
-]+)\x60/g,
+  text = text.replace(/\x60([^\x60\n]+)\x60/g,
     (_match, code) => protect('<code>' + escapeHtml(code) + '</code>'));
 
   // Only allow ordinary web and mail links in Markdown link syntax.
-  text = text.replace(/\[([^\]
-]+)\]\(([^)\s]+)\)/g, (match, label, href) => {
+  text = text.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (match, label, href) => {
     if (!/^(https?:\/\/|mailto:|tel:)/i.test(href)) return match;
     return protect('<a href="' + escapeAttribute(href) + '">' + escapeHtml(label) + '</a>');
   });
 
   text = escapeHtml(text);
   text = text.replace(/^#{1,6}[ \t]+(.+)$/gm, '<b>$1</b>');
-  text = text.replace(/\*\*([^*
-]+)\*\*/g, '<b>$1</b>');
-  text = text.replace(/__([^_
-]+)__/g, '<b>$1</b>');
-  text = text.replace(/~~([^~
-]+)~~/g, '<s>$1</s>');
-  text = text.replace(/(^|[^\*])\*([^*
-]+)\*(?!\*)/g, '$1<i>$2</i>');
-  text = text.replace(/(^|[\s([{])_([^_
-]+)_(?=$|[\s)\]},.!?;:])/gm, '$1<i>$2</i>');
+  text = text.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+  text = text.replace(/__([^_\n]+)__/g, '<b>$1</b>');
+  text = text.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
+  text = text.replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, '$1<i>$2</i>');
+  text = text.replace(/(^|[\s([{])_([^_\n]+)_(?=$|[\s)\]},.!?;:])/gm, '$1<i>$2</i>');
   text = text.replace(/^(?:---+|___+|\*\*\*+)$/gm, '━━━━━━━━━━━━━━━━');
   text = text.replace(/^\s*[-+*][ \t]+\[ \][ \t]*/gm, '☐ ');
   text = text.replace(/^\s*[-+*][ \t]+\[[xX]\][ \t]*/gm, '☑ ');
@@ -96,7 +87,7 @@ function splitTelegramHtml(html, limit = 3900) {
   const chunks = [];
   let chunk = '';
   let visibleLength = 0;
-  let stack = [];
+  const stack = [];
   const reopen = () => stack.map(tag => tag.open).join('');
   const close = () => stack.slice().reverse().map(tag => tag.close).join('');
   const flush = () => {
