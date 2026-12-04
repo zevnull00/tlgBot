@@ -66,7 +66,7 @@ function extractAssistantText(data) {
   if (typeof content === 'string' && content.trim()) parts.push(content.trim());
   else if (Array.isArray(content)) {
     const value = content.map(part => typeof part === 'string' ? part : (part?.text ?? part?.content ?? ''))
-      .filter(Boolean).join('\\n').trim();
+      .filter(Boolean).join('\n').trim();
     if (value) parts.push(value);
   } else if (typeof content?.text === 'string' && content.text.trim()) parts.push(content.text.trim());
   for (const call of (Array.isArray(message?.tool_calls) ? message.tool_calls : [])) {
@@ -79,7 +79,7 @@ function extractAssistantText(data) {
     const payload = typeof args === 'string' ? args.trim() : JSON.stringify(args);
     if (payload) parts.push('<github_tool_call>\\n' + payload + '\\n</github_tool_call>');
   }
-  if (parts.length) return parts.join('\\n').trim();
+  if (parts.length) return parts.join('\n').trim();
   if (typeof message?.refusal === 'string' && message.refusal.trim()) return message.refusal.trim();
   return '';
 }

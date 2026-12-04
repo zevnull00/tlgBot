@@ -219,7 +219,7 @@ test('extracts multiple GitHub tool calls and marks malformed blocks unsafe', ()
     '{"method":"GET","path":"/user/repos"}',
     '\\\\</github_tool_call}',
     '<|call|>'
-  ].join('\\n'));
+  ].join('\n'));
   assert.equal(result.calls.length, 2);
   assert.deepEqual(result.calls.map(x => x.path), ['/user', '/user/repos']);
   assert.equal(extractGithubToolCalls('<github_tool_call>{bad}</github_tool_call>').malformedCount, 1);
