@@ -21,7 +21,7 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
 ].join('\n');
 
 export function parseGithubToolCall(content) {
-  const match = String(content || '').match(/<github_tool_call>\s*([\s\S]*?)\s*<\/github_tool_call>/i);
+  const match = String(content || '').match(/\\\\?<github_tool_call>\s*([\s\S]*?)\s*\\\\?<\\/github_tool_call[}>]/i);
   if (!match) return null;
   try {
     const value = JSON.parse(match[1]);
