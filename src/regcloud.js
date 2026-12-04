@@ -34,12 +34,29 @@ async function apiRequest(apiKey, path, options = {}, timeoutMs = 60000) {
   return data;
 }
 
+let modelsCache = null;
+let modelsCacheExpiresAt = 0;
+let modelsRequest = null;
+const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
+
 export async function getModels(apiKey) {
+  if (modelsCache && Date.now() < modelsCacheExpiresAt) return modelsCache.map(model => ({ ...model }));
+  if (modelsRequest) return (await modelsRequest).map(model => ({ ...model }));
+  modelsRequest = (async () => {
   const data = await apiRequest(apiKey, '/models', { method: 'GET' }, 20000);
   if (!Array.isArray(data?.data)) throw new Error('REG.RU вернул неожиданный список моделей.');
-  return data.data
-    .filter((item) => item && typeof item.id === 'string' && item.id.length > 0)
-    .map((item) => ({ id: item.id, name: item.name || item.id }));
+    const models = data.data
+      .filter((item) => item && typeof item.id === 'string' && item.id.length > 0)
+      .map((item) => ({ id: item.id, name: item.name || item.id }));
+    modelsCache = models;
+    modelsCacheExpiresAt = Date.now() + MODELS_CACHE_TTL_MS;
+    return models;
+  })();
+  try {
+    return (await modelsRequest).map(model => ({ ...model }));
+  } finally {
+    modelsRequest = null;
+  }
 }
 
 function extractAssistantText(data) {

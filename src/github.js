@@ -1,5 +1,7 @@
 const API_BASE = 'https://api.github.com';
 const MAX_RESPONSE_CHARS = 14000;
+const MAX_FILE_CHUNK_CHARS = 9000;
+const MAX_FILE_CHUNK_LINES = 180;
 
 export const GITHUB_AGENT_INSTRUCTIONS = [
   'Ты — агент с прямым доступом к GitHub аккаунту пользователя через GitHub REST API.',
@@ -11,7 +13,8 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
   '</github_tool_call>',
   'Допустимые method: GET, POST, PUT, PATCH, DELETE. path — путь API относительно https://api.github.com, обязательно начинается с /. body — JSON-объект для POST/PUT/PATCH, если нужен.',
   'После получения результата продолжай работу: можешь вызвать API ещё раз, проверить результат, внести изменения. Не утверждай, что действие выполнено, пока API не подтвердил успех.',
-  'Для изменения файлов сначала получи текущее содержимое и sha, затем используй PUT /repos/{owner}/{repo}/contents/{path}; для создания веток и коммитов можешь использовать Git Data API. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
+  'Для чтения исходников используй GET /repos/{owner}/{repo}/contents/{path}?ref=main&start_line=1&end_line=120. Worker вернёт обычный текст файла, декодированный из GitHub API, а не обрезанный base64/JSON. Читай большие файлы диапазонами по 100–180 строк; если ответ помечен truncated, запроси меньший диапазон. Для дерева репозитория используй GET /repos/{owner}/{repo}/git/trees/main?recursive=1.',
+  'Для изменения файлов сначала прочитай весь нужный файл диапазонами и получи sha через обычный Contents API (маленькие файлы можно читать целиком), затем используй PUT /repos/{owner}/{repo}/contents/{path}; для создания веток и коммитов можешь использовать Git Data API. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
   'Для Actions используй /repos/{owner}/{repo}/actions/runs и связанные endpoints.',
   'Не выводи токены, секреты и заголовки авторизации. Не проси пользователя присылать токен.',
   'Если GitHub не нужен для ответа, отвечай обычным текстом. Не выдавай блок вызова инструмента пользователю как обычный ответ.'
@@ -43,12 +46,22 @@ export async function executeGithubRequest(token, input) {
   }
   const url = new URL(path, API_BASE);
   if (url.origin !== API_BASE) throw new Error('Разрешены только адреса api.github.com.');
+
+  // Read GitHub source files as decoded text and return a bounded line window.
+  // start_line/end_line are bot-only query parameters, stripped before the API call.
+  const isContentsFile = method === 'GET' && /^\/repos\/[^/]+\/[^/]+\/contents\//.test(url.pathname);
+  const requestedStart = Number(url.searchParams.get('start_line') || 1);
+  const requestedEnd = Number(url.searchParams.get('end_line') || (requestedStart + MAX_FILE_CHUNK_LINES - 1));
+  if (isContentsFile) {
+    url.searchParams.delete('start_line');
+    url.searchParams.delete('end_line');
+  }
   const options = {
     method,
     headers: {
       authorization: 'Bearer ' + normalizedToken,
       'user-agent': GITHUB_USER_AGENT,
-      accept: 'application/vnd.github+json',
+      accept: isContentsFile ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       'content-type': 'application/json'
     },
@@ -59,14 +72,51 @@ export async function executeGithubRequest(token, input) {
   }
   const response = await fetch(url.toString(), options);
   const raw = await response.text();
-  let payload = raw;
-  try { payload = raw ? JSON.parse(raw) : null; } catch {}
   if (!response.ok) {
-    const detail = payload && typeof payload === 'object'
-      ? payload.message || JSON.stringify(payload)
-      : String(payload || response.statusText);
+    let errorPayload = raw;
+    try { errorPayload = raw ? JSON.parse(raw) : null; } catch {}
+    const detail = errorPayload && typeof errorPayload === 'object'
+      ? errorPayload.message || JSON.stringify(errorPayload)
+      : String(errorPayload || response.statusText);
     throw new Error('GitHub API HTTP ' + response.status + ': ' + String(detail).slice(0, 1200));
   }
+
+  const contentType = response.headers.get('content-type') || '';
+  if (isContentsFile && !contentType.includes('json')) {
+    const allLines = raw.split(/\r?\n/);
+    const startLine = Math.max(1, Number.isFinite(requestedStart) ? Math.floor(requestedStart) : 1);
+    const endLine = Math.max(startLine, Math.min(
+      Number.isFinite(requestedEnd) ? Math.floor(requestedEnd) : startLine + MAX_FILE_CHUNK_LINES - 1,
+      startLine + MAX_FILE_CHUNK_LINES - 1,
+      allLines.length
+    ));
+    const selected = allLines.slice(startLine - 1, endLine);
+    let content = '';
+    let included = 0;
+    for (const line of selected) {
+      const addition = (included ? '\n' : '') + line;
+      if (content.length + addition.length > MAX_FILE_CHUNK_CHARS) break;
+      content += addition;
+      included += 1;
+    }
+    const actualEnd = included ? startLine + included - 1 : startLine - 1;
+    return JSON.stringify({
+      status: response.status,
+      data: {
+        path: url.pathname,
+        start_line: startLine,
+        end_line: actualEnd,
+        total_lines: allLines.length,
+        content,
+        truncated: actualEnd < endLine,
+        has_more: actualEnd < allLines.length,
+        next_start_line: actualEnd < allLines.length ? actualEnd + 1 : null
+      }
+    });
+  }
+
+  let payload = raw;
+  try { payload = raw ? JSON.parse(raw) : null; } catch {}
   const nextLink = response.headers.get('link') || '';
   const nextMatch = nextLink.match(/<([^>]+)>;\s*rel="next"/);
   let result = {
@@ -77,7 +127,14 @@ export async function executeGithubRequest(token, input) {
   };
   let output = JSON.stringify(result);
   if (output.length > MAX_RESPONSE_CHARS) {
-    output = output.slice(0, MAX_RESPONSE_CHARS) + '\n[Ответ сокращён. Запроси конкретный файл, диапазон или страницу API.]';
+    const serializedData = JSON.stringify(payload);
+    output = JSON.stringify({
+      status: response.status,
+      truncated: true,
+      data_excerpt: serializedData.slice(0, MAX_RESPONSE_CHARS - 600),
+      ...(result.next_page ? { next_page: result.next_page } : {}),
+      hint: 'Ответ безопасно сокращён. Запроси конкретный ресурс, файл или диапазон строк.'
+    });
   }
   return output;
 }

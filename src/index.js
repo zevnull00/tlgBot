@@ -18,8 +18,8 @@ function safeEqual(a, b) {
   return diff === 0;
 }
 async function getUser(env, id) {
-  await env.DB.prepare('INSERT OR IGNORE INTO users (telegram_user_id) VALUES (?)').bind(userId(id)).run();
-  return env.DB.prepare('SELECT * FROM users WHERE telegram_user_id = ?').bind(userId(id)).first();
+  return env.DB.prepare('INSERT INTO users (telegram_user_id) VALUES (?) ON CONFLICT(telegram_user_id) DO UPDATE SET telegram_user_id = excluded.telegram_user_id RETURNING *')
+    .bind(userId(id)).first();
 }
 async function createChat(env, user) {
   const id = crypto.randomUUID();
@@ -107,7 +107,12 @@ async function deleteConversation(env, chat, user, conversationId) {
       .bind(replacement?.id || null, user.telegram_user_id, conversationId)
   ]);
   await sendText(env.TELEGRAM_BOT_TOKEN, chat, '🗑 Диалог удалён.', { reply_markup: MENU });
-  const refreshed = await getUser(env, user.telegram_user_id);
+  const refreshed = {
+    ...user,
+    active_conversation_id: user.active_conversation_id === conversationId
+      ? (replacement?.id || null)
+      : user.active_conversation_id
+  };
   return showHistory(env, chat, refreshed, 0);
 }
 async function showSettings(env, chat, user) {
@@ -151,13 +156,13 @@ async function withProgressHeartbeat(operation, onProgress, label, intervalMs = 
 
 async function completeWithAgent(env, model, messages, onProgress = async () => {}) {
   let promptTokens = 0, completionTokens = 0;
-  const maxToolCalls = 5;
-  const deadline = Date.now() + 180000;
+  const maxToolCalls = 16;
+  const deadline = Date.now() + 360000;
 
   const complete = async (maxTokens, label) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      throw new Error('Агент превысил лимит выполнения в 3 минуты. Раздели задачу на несколько более коротких шагов.');
+      throw new Error('Агент превысил лимит выполнения в 6 минут. Раздели задачу на несколько более коротких шагов.');
     }
     return withProgressHeartbeat(
       () => createCompletion(env.REGCLOUD_API_KEY, {
@@ -178,7 +183,7 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
 
     if (step === maxToolCalls) {
       messages.push({ role: 'assistant', content: result.answer });
-      messages.push({ role: 'user', content: 'Достигнут лимит из 5 последовательных вызовов GitHub API. Подведи итог по уже полученным результатам, не начинай новые операции.' });
+      messages.push({ role: 'user', content: 'Достигнут лимит из 16 последовательных вызовов GitHub API. Подведи итог по уже полученным результатам, не начинай новые операции.' });
       const final = await complete(1500, 'Модель подводит итог');
       promptTokens += final.usage.promptTokens;
       completionTokens += final.usage.completionTokens;
@@ -193,7 +198,7 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
     let toolResult;
     try {
       const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new Error('Превышен общий лимит выполнения агента в 3 минуты.');
+      if (remaining <= 0) throw new Error('Превышен общий лимит выполнения агента в 6 минут.');
       toolResult = await withProgressHeartbeat(
         () => executeGithubRequest(env.GITHUB_TOKEN, call),
         onProgress,
@@ -371,7 +376,7 @@ async function replyToUser(env, user, chat, msg) {
 async function handleMessage(env, msg) {
   const chat = msg.chat && msg.chat.id, id = msg.from && msg.from.id;
   if (!chat || !id || !msg.chat || msg.chat.type !== 'private') return;
-  const raw = String(msg.text || '').trim(), command = raw.match(/^\/(\w+)/);
+  const raw = String(msg.text || '').trim(), command = raw.match(/^\/([a-z0-9_]+)(?:@[a-z0-9_]+)?/i);
   const cmd = command ? command[1].toLowerCase() : '';
   if (cmd === 'id') return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Твой Telegram ID: ' + id + '\n\nДобавь его в Worker Secret ALLOWED_USER_IDS.');
   if (!allowed(env, id)) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Нет доступа. Сначала /id, затем добавь свой ID в ALLOWED_USER_IDS в Cloudflare.');

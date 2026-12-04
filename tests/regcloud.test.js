@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCompletion } from '../src/regcloud.js';
+import { createCompletion, getModels } from '../src/regcloud.js';
 
 test('REG.RU completion requests have a bounded timeout signal', async () => {
   const originalFetch = globalThis.fetch;
@@ -81,6 +81,27 @@ test('extracts text parts when REG.RU returns multimodal content blocks', async 
   try {
     const result = await createCompletion('api-key', { model: 'test-model', messages: [{ role: 'user', content: 'hello' }] });
     assert.equal(result.answer, 'Часть один\nЧасть два');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test('caches the REG.RU model catalogue between requests', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ data: [{ id: 'model-a', name: 'Model A' }] }), {
+      status: 200, headers: { 'content-type': 'application/json' }
+    });
+  };
+  try {
+    const first = await getModels('api-key');
+    const second = await getModels('api-key');
+    assert.deepEqual(first, [{ id: 'model-a', name: 'Model A' }]);
+    assert.deepEqual(second, first);
+    assert.equal(calls, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }
