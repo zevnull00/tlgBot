@@ -111,10 +111,14 @@ test('includes GitHub 403 diagnostics without exposing the token', async () => {
 });
 
 
-test('detects repository listing requests without invoking an LLM', () => {
+test('detects only explicit repository-list requests in the fast path', () => {
   assert.equal(isRepositoryListRequest('Покажи мои репозитории GitHub и отсортируй по обновлению'), true);
+  assert.equal(isRepositoryListRequest('Список репозиториев моего аккаунта'), true);
   assert.equal(isRepositoryListRequest('list my GitHub repos'), true);
   assert.equal(isRepositoryListRequest('Почему GitHub возвращает 403?'), false);
+  assert.equal(isRepositoryListRequest('Проведи тест производительности GitHub Engine. Получи структуру репозитория, повтори чтение файлов, сравни результаты и выведи время, количество запросов к GitHub и попадания в кэш.'), false);
+  assert.equal(isRepositoryListRequest('Выведи результаты диагностики репозитория zevnull00/tlgBot'), false);
+  assert.equal(isRepositoryListRequest('Получи список файлов репозитория и проверь кэш'), false);
 });
 
 test('lists all repository pages and normalizes result fields', async () => {
