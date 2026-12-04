@@ -330,12 +330,12 @@ async function replyToUser(env, user, chat, msg) {
     await reportProgress('⏳ Запрос принят. Подготавливаю контекст...');
     const content = await getMessageContent(env, msg);
     if (!content) {
-      await setStatus('⚠️ В сообщении не найден текст для обработки.', { reply_markup: MENU });
+      await setStatus('⚠️ В сообщении не найден текст для обработки.');
       return;
     }
     const repositoryListMode = isRepositoryListRequest(content);
     if (!repositoryListMode && !user.selected_model) {
-      await setStatus('⚠️ Сначала выбери модель в меню «Модель».', { reply_markup: MENU });
+      await setStatus('⚠️ Сначала выбери модель в меню «Модель».');
       return;
     }
 
@@ -410,9 +410,9 @@ async function replyToUser(env, user, chat, msg) {
     console.error('Agent request failed:', error?.stack || detail);
     const failure = '❌ Не удалось обработать запрос.\n\n' + detail;
     try {
-      await setStatus(failure, { reply_markup: MENU });
+      await setStatus(failure);
     } catch {
-      await sendText(env.TELEGRAM_BOT_TOKEN, chat, failure, { reply_markup: MENU });
+      await sendText(env.TELEGRAM_BOT_TOKEN, chat, failure);
     }
   }
 }
@@ -440,9 +440,9 @@ async function handleMessage(env, msg) {
       const status = await getGithubConnectionStatus(env.GITHUB_TOKEN);
       const scopes = status.scopes ? status.scopes.split(',').map(x => x.trim()).join(', ') : 'список OAuth scopes не применяется или не передан';
       const limit = status.rateLimitRemaining ? '\nОстаток API-лимита: ' + status.rateLimitRemaining : '';
-      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\nАккаунт: @' + status.login + '\nТип токена: ' + status.tokenType + '\nРазрешения: ' + scopes + limit, { reply_markup: MENU });
+      return presentUi(env, chat, user, '🐙 GitHub подключён\nАккаунт: @' + status.login + '\nТип токена: ' + status.tokenType + '\nРазрешения: ' + scopes + limit, { reply_markup: MENU });
     } catch (error) {
-      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 1400), { reply_markup: MENU });
+      return presentUi(env, chat, user, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 1400), { reply_markup: MENU });
     }
   }
   if (cmd === 'prompt') {
