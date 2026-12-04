@@ -54,7 +54,8 @@ async function showModels(env, chat, page = 0, previousMessageId = null) {
   if (p < pages - 1) nav.push({ text: '➡️', callback_data: 'models:' + (p + 1) });
   if (nav.length) rows.push(nav);
   rows.push([{ text: '↩️ Меню', callback_data: 'menu' }]);
-  await sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Доступные модели REG.RU · страница ' + (p + 1) + '/' + pages, { reply_markup: { inline_keyboard: rows } });\n  if (previousMessageId) {\n    await deleteMessage(env.TELEGRAM_BOT_TOKEN, chat, previousMessageId).catch(error =>\n      console.warn('Could not delete previous model page:', error?.message || error)\n    );\n  }
+  await sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Доступные модели REG.RU · страница ' + (p + 1) + '/' + pages, { reply_markup: { inline_keyboard: rows } });
+  if (previousMessageId) {\n    await deleteMessage(env.TELEGRAM_BOT_TOKEN, chat, previousMessageId).catch(error =>\n      console.warn('Could not delete previous model page:', error?.message || error)\n    );\n  }
 }
 async function showUsage(env, chat, user) {
   const input = Number(user.prompt_tokens || 0), output = Number(user.completion_tokens || 0);
