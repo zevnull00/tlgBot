@@ -79,12 +79,67 @@ export async function executeGithubRequest(token, input) {
 }
 
 
+function getTokenType(token) {
+  if (token.startsWith('github_pat_')) return 'Fine-grained Personal Access Token';
+  if (token.startsWith('ghp_')) return 'Personal Access Token (classic)';
+  if (token.startsWith('gho_')) return 'OAuth access token';
+  if (token.startsWith('ghu_')) return 'GitHub App user token';
+  if (token.startsWith('ghs_')) return 'GitHub App installation token';
+  return 'Неизвестный формат токена';
+}
+
+function formatGithubAuthError(response, data, tokenType) {
+  const headers = response.headers;
+  const message = String(data?.message || response.statusText || 'Unknown error').slice(0, 600);
+  const scopes = headers.get('x-oauth-scopes') || '';
+  const accepted = headers.get('x-accepted-github-permissions') || '';
+  const remaining = headers.get('x-ratelimit-remaining');
+  const reset = headers.get('x-ratelimit-reset');
+  const retryAfter = headers.get('retry-after');
+  const sso = headers.get('x-github-sso') || '';
+  const requestId = headers.get('x-github-request-id') || '';
+  const hints = [];
+
+  if (response.status === 401) {
+    hints.push('GitHub не принял учётные данные: проверь, что токен целиком скопирован, не истёк и не отозван. В Cloudflare обнови Secret GITHUB_TOKEN.');
+  } else if (response.status === 403) {
+    if (remaining === '0') {
+      hints.push('Исчерпан основной лимит GitHub API. Дождись времени сброса лимита.');
+    }
+    if (retryAfter) hints.push('GitHub просит повторить запрос не раньше чем через ' + retryAfter + ' секунд.');
+    if (sso) hints.push('GitHub сообщает о требовании SAML SSO. Заголовок X-GitHub-SSO: ' + sso.slice(0, 500));
+    if (/secondary rate limit|abuse detection/i.test(message)) {
+      hints.push('Сработал дополнительный лимит GitHub. Нужно прекратить запросы и повторить позже.');
+    }
+    if (/resource not accessible by personal access token/i.test(message)) {
+      hints.push('Токену не хватает разрешения для запрошенного ресурса, либо выбран не тот владелец/набор репозиториев.');
+    }
+    if (!hints.length) {
+      hints.push('GitHub вернул общий Forbidden. Возможны временная блокировка аутентификации после серии неудачных попыток, ограничения политик аккаунта или недействительный/отозванный токен. Не нужно многократно повторять проверку.');
+    }
+  }
+
+  return [
+    'GitHub API HTTP ' + response.status + ': ' + message,
+    'Тип токена: ' + tokenType,
+    scopes ? 'OAuth scopes: ' + scopes : 'OAuth scopes: заголовок отсутствует (обычно так выглядят fine-grained токены).',
+    accepted ? 'Разрешения, принимаемые endpoint: ' + accepted : '',
+    remaining !== null ? 'Остаток API rate limit: ' + remaining : '',
+    reset ? 'Сброс rate limit (UTC): ' + new Date(Number(reset) * 1000).toISOString() : '',
+    retryAfter ? 'Retry-After: ' + retryAfter + ' сек.' : '',
+    requestId ? 'GitHub request ID: ' + requestId : '',
+    ...hints
+  ].filter(Boolean).join('\n');
+}
+
 export async function getGithubConnectionStatus(token) {
-  if (!token) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
+  const normalizedToken = String(token || '').trim();
+  if (!normalizedToken) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
+  const tokenType = getTokenType(normalizedToken);
   const response = await fetch(API_BASE + '/user', {
     method: 'GET',
     headers: {
-      authorization: 'Bearer ' + token,
+      authorization: 'Bearer ' + normalizedToken,
       accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28'
     },
@@ -93,11 +148,14 @@ export async function getGithubConnectionStatus(token) {
   let data;
   try { data = await response.json(); } catch { data = {}; }
   if (!response.ok) {
-    throw new Error('GitHub API HTTP ' + response.status + ': ' + String(data?.message || response.statusText).slice(0, 500));
+    throw new Error(formatGithubAuthError(response, data, tokenType));
   }
-  if (!data?.login) throw new Error('GitHub не вернул имя аккаунта. Проверь GITHUB_TOKEN.');
+  if (!data?.login) throw new Error('GitHub ответил успешно, но не вернул login. Проверь GITHUB_TOKEN.');
   return {
     login: String(data.login),
-    scopes: response.headers.get('x-oauth-scopes') || ''
+    tokenType,
+    scopes: response.headers.get('x-oauth-scopes') || '',
+    rateLimitRemaining: response.headers.get('x-ratelimit-remaining') || '',
+    requestId: response.headers.get('x-github-request-id') || ''
   };
 }
