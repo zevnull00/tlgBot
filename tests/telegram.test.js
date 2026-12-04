@@ -113,7 +113,7 @@ test('deleteMessage removes the previous inline menu page', async () => {
   };
   try {
     assert.equal(await deleteMessage('bot-token', 123, 456), true);
-    assert.match(requestUrl, /\\/botbot-token\\/deleteMessage$/);
+    assert.match(requestUrl, /\/botbot-token\/deleteMessage$/);
     assert.deepEqual(requestPayload, { chat_id: 123, message_id: 456 });
   } finally {
     globalThis.fetch = originalFetch;
