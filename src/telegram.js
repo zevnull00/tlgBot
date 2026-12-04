@@ -153,17 +153,6 @@ export async function sendTyping(token, chatId) {
   return telegramCall(token, 'sendChatAction', { chat_id: chatId, action: 'typing' });
 }
 
-export async function editText(token, chatId, messageId, text, extra = {}) {
-  return telegramCall(token, 'editMessageText', {
-    chat_id: chatId,
-    message_id: messageId,
-    text: markdownToTelegramHtml(text),
-    parse_mode: 'HTML',
-    disable_web_page_preview: true,
-    ...extra,
-  });
-}
-
 export async function deleteMessage(token, chatId, messageId) {
   return telegramCall(token, 'deleteMessage', { chat_id: chatId, message_id: messageId });
 }
