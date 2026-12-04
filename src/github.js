@@ -1,5 +1,5 @@
 const API_BASE = 'https://api.github.com';
-const MAX_RESPONSE_CHARS = 18000;
+const MAX_RESPONSE_CHARS = 14000;
 
 export const GITHUB_AGENT_INSTRUCTIONS = [
   'Ты — агент с прямым доступом к GitHub аккаунту пользователя через GitHub REST API.',

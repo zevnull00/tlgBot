@@ -201,8 +201,8 @@ async function replyToUser(env, user, chat, msg) {
   await env.DB.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)').bind(conversation.id, 'user', content).run();
   const result = await env.DB.prepare('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 24').bind(conversation.id).all();
   const messages = [];
-  messages.push({ role: 'system', content: GITHUB_AGENT_INSTRUCTIONS + (env.GITHUB_TOKEN ? '\nGitHub-интеграция включена.' : '\nGitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.') });
   if (user.system_prompt) messages.push({ role: 'system', content: user.system_prompt });
+  messages.push({ role: 'system', content: GITHUB_AGENT_INSTRUCTIONS + (env.GITHUB_TOKEN ? '\nGitHub-интеграция включена.' : '\nGitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.') });
   for (const row of (result.results || []).reverse()) messages.push({ role: row.role, content: row.content });
   try {
     const answer = await completeWithAgent(env, conversation.model_id || user.selected_model, messages);
