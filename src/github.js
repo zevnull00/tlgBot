@@ -483,6 +483,26 @@ export async function executeGithubIndexRepository(token, args, fileCache = new 
   });
 }
 
+function sliceGithubSource(content, startLine, endLine) {
+  const allLines = String(content || '').split(/\r?\n/);
+  const selected = allLines.slice(startLine - 1, endLine);
+  let text = '';
+  let included = 0;
+  for (const line of selected) {
+    const addition = (included ? '\n' : '') + line;
+    if (text.length + addition.length > MAX_FILE_CHUNK_CHARS) break;
+    text += addition;
+    included += 1;
+  }
+  const actualEnd = included ? startLine + included - 1 : startLine - 1;
+  return {
+    start_line: startLine, end_line: actualEnd, total_lines: allLines.length,
+    content: text, truncated: actualEnd < endLine,
+    has_more: actualEnd < allLines.length,
+    next_start_line: actualEnd < allLines.length ? actualEnd + 1 : null
+  };
+}
+
 export async function executeGithubReadFiles(token, args, fileCache = new Map(), db = null) {
   const repository = validateRepositoryName(args?.repository);
   const requestedRef = String(args?.ref || 'main').trim();
@@ -498,10 +518,11 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
   if (normalized.some(path => !path || path.startsWith('/') || path.split('/').includes('..'))) {
     throw new Error('Пути файлов должны быть относительными путями внутри репозитория.');
   }
-
   const commitSha = await resolveGithubCommitSha(token, repository, requestedRef, fileCache, db);
+  const sourceByPath = new Map();
+  const sourceType = new Map();
+  const errorsByPath = new Map();
 
-  const cachedByPath = new Map();
   if (db && typeof db.prepare === 'function') {
     try {
       const placeholders = normalized.map(() => '?').join(', ');
@@ -509,44 +530,73 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
         'SELECT path, content FROM github_file_cache WHERE repository = ? AND commit_sha = ? AND cached_at >= datetime(\'now\', \'-14 days\') AND path IN (' + placeholders + ')'
       ).bind(repository, commitSha, ...normalized).all();
       for (const row of query.results || []) {
-        if (typeof row.content === 'string') cachedByPath.set(row.path, row.content);
+        if (typeof row.content === 'string') {
+          sourceByPath.set(row.path, row.content);
+          sourceType.set(row.path, 'd1');
+        }
       }
     } catch (error) {
       console.warn('GitHub persistent cache read failed:', error?.message || error);
     }
   }
 
-  const results = new Array(normalized.length);
-  const pendingWrites = [];
-  let next = 0;
-  const workers = Array.from({ length: Math.min(4, normalized.length) }, async () => {
-    while (true) {
-      const index = next++;
-      if (index >= normalized.length) return;
-      const path = normalized[index];
-      try {
-        let rawContent = cachedByPath.get(path);
-        let cacheHit = typeof rawContent === 'string';
-        let data;
-        if (cacheHit) {
-          const allLines = rawContent.split(/\r?\n/);
-          const selected = allLines.slice(startLine - 1, endLine);
-          let content = '';
-          let included = 0;
-          for (const line of selected) {
-            const addition = (included ? '\n' : '') + line;
-            if (content.length + addition.length > MAX_FILE_CHUNK_CHARS) break;
-            content += addition;
-            included += 1;
-          }
-          const actualEnd = included ? startLine + included - 1 : startLine - 1;
-          data = {
-            start_line: startLine, end_line: actualEnd, total_lines: allLines.length,
-            content, truncated: actualEnd < endLine,
-            has_more: actualEnd < allLines.length,
-            next_start_line: actualEnd < allLines.length ? actualEnd + 1 : null
-          };
+  const missing = normalized.filter(path => !sourceByPath.has(path));
+  const graphqlPending = [];
+  for (const path of missing) {
+    const localKey = 'github-file:' + repository + ':' + commitSha + ':' + path;
+    const localContent = fileCache.get(localKey);
+    if (typeof localContent === 'string') {
+      sourceByPath.set(path, localContent);
+      sourceType.set(path, 'task');
+    } else {
+      graphqlPending.push(path);
+    }
+  }
+
+  // Fetch every uncached file through one GraphQL request instead of N REST round-trips.
+  const [owner, repoName] = repository.split('/');
+  const aliases = graphqlPending.map((path, index) => ({
+    path, alias: 'file' + index,
+    expression: commitSha + ':' + path
+  }));
+  let restFallback = [];
+  if (aliases.length) {
+    const fields = aliases.map(item =>
+      item.alias + ': object(expression: ' + JSON.stringify(item.expression) + ') { ... on Blob { text byteSize } }'
+    ).join('\n');
+    const query = 'query { repository(owner: ' + JSON.stringify(owner) +
+      ', name: ' + JSON.stringify(repoName) + ') { ' + fields + ' } }';
+    try {
+      const output = await executeGithubRequest(token, {
+        method: 'POST', path: '/graphql', body: { query }, response_limit: 1000000
+      }, fileCache);
+      const graph = parseGithubToolOutput(output);
+      const repoData = graph?.data?.repository;
+      for (const item of aliases) {
+        const blob = repoData?.[item.alias];
+        if (typeof blob?.text === 'string') {
+          sourceByPath.set(item.path, blob.text);
+          sourceType.set(item.path, 'github_graphql');
+          fileCache.set('github-file:' + repository + ':' + commitSha + ':' + item.path, blob.text);
         } else {
+          restFallback.push(item.path);
+        }
+      }
+      if (!repoData) restFallback = [...graphqlPending];
+    } catch {
+      restFallback = [...graphqlPending];
+    }
+  }
+
+  // Some files (for example binary or oversized blobs) may not be available as GraphQL text.
+  if (restFallback.length) {
+    let next = 0;
+    const workers = Array.from({ length: Math.min(4, restFallback.length) }, async () => {
+      while (true) {
+        const index = next++;
+        if (index >= restFallback.length) return;
+        const path = restFallback[index];
+        try {
           const query = new URLSearchParams({
             ref: commitSha, start_line: String(startLine), end_line: String(endLine)
           });
@@ -554,27 +604,44 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
           const output = await executeGithubRequest(token, {
             method: 'GET', path: filePath + '?' + query.toString()
           }, fileCache);
-          data = parseGithubToolOutput(output);
+          const data = parseGithubToolOutput(output);
           const cacheUrl = new URL(filePath, API_BASE);
           cacheUrl.searchParams.set('ref', commitSha);
           const responseData = fileCache.get(cacheUrl.toString());
           if (responseData && typeof responseData.raw === 'string') {
-            rawContent = responseData.raw;
-            if (new TextEncoder().encode(rawContent).byteLength <= 80000) pendingWrites.push({ path, content: rawContent });
+            sourceByPath.set(path, responseData.raw);
+            sourceType.set(path, 'github_rest');
+            fileCache.set('github-file:' + repository + ':' + commitSha + ':' + path, responseData.raw);
+          } else {
+            errorsByPath.set(path, 'GitHub не вернул текстовое содержимое файла.');
           }
+          if (data?.error) errorsByPath.set(path, data.error);
+        } catch (error) {
+          errorsByPath.set(path, String(error?.message || error).slice(0, 800));
         }
-        results[index] = {
-          path, start_line: data.start_line, end_line: data.end_line,
-          total_lines: data.total_lines, content: data.content,
-          truncated: data.truncated, next_start_line: data.next_start_line,
-          cache_hit: cacheHit
-        };
-      } catch (error) {
-        results[index] = { path, error: String(error?.message || error).slice(0, 800) };
       }
+    });
+    await Promise.all(workers);
+  }
+
+  const pendingWrites = [];
+  const results = normalized.map(path => {
+    if (!sourceByPath.has(path)) return { path, error: errorsByPath.get(path) || 'Файл не найден или не является текстовым.' };
+    const raw = sourceByPath.get(path);
+    const data = sliceGithubSource(raw, startLine, endLine);
+    const source = sourceType.get(path) || 'github';
+    if (source !== 'd1' && source !== 'task'
+      && new TextEncoder().encode(raw).byteLength <= 80000) {
+      pendingWrites.push({ path, content: raw });
     }
+    return {
+      path, start_line: data.start_line, end_line: data.end_line,
+      total_lines: data.total_lines, content: data.content,
+      truncated: data.truncated, next_start_line: data.next_start_line,
+      cache_hit: source === 'd1' || source === 'task',
+      cache_source: source
+    };
   });
-  await Promise.all(workers);
 
   if (db && pendingWrites.length) {
     try {
@@ -589,17 +656,20 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
     }
   }
 
-  const MAX_BATCH_OUTPUT_CHARS = 32000;
-  let remaining = MAX_BATCH_OUTPUT_CHARS;
-  const files = results.map(file => {
-    if (!file || file.error) return file;
+  let remaining = 32000;
+  const boundedFiles = results.map(file => {
+    if (file.error) return file;
     const content = String(file.content || '');
     if (content.length <= remaining) { remaining -= content.length; return file; }
     const clipped = content.slice(0, Math.max(0, remaining));
     remaining = 0;
     return { ...file, content: clipped, truncated: true, batch_truncated: true };
   });
-  return JSON.stringify({ repository, ref: requestedRef, commit_sha: /^[0-9a-f]{40}$/i.test(commitSha) ? commitSha : null, files });
+  return JSON.stringify({
+    repository, ref: requestedRef,
+    commit_sha: /^[0-9a-f]{40}$/i.test(commitSha) ? commitSha : null,
+    files: boundedFiles
+  });
 }
 
 export async function executeGithubCommitFiles(token, args) {
@@ -770,7 +840,7 @@ export const GITHUB_TOOLS = [
     type: 'function',
     function: {
       name: 'github_read_files',
-      description: 'Параллельно прочитать несколько файлов одного репозитория за один вызов инструмента. Используй после изучения Git Tree, чтобы получить README, конфигурацию и связанные исходники одним пакетом.',
+      description: 'Прочитать несколько файлов одного репозитория одним GraphQL-запросом (REST fallback для неподдерживаемых/бинарных файлов). Используй после github_index_repository, чтобы получить README, конфигурацию и связанные исходники одним пакетом.',
       parameters: {
         type: 'object',
         properties: {

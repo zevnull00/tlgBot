@@ -329,15 +329,18 @@ test('executes independent structured GitHub calls concurrently and preserves re
 });
 
 
-test('reads multiple repository files in one bounded parallel tool call', async () => {
+test('reads multiple repository files in one GraphQL request', async () => {
   const originalFetch = globalThis.fetch;
   const requested = [];
-  globalThis.fetch = async url => {
-    requested.push(String(url));
-    const path = new URL(url).pathname;
-    return new Response('content for ' + path + '\nsecond line', {
-      status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }
-    });
+  globalThis.fetch = async (url, options) => {
+    requested.push({ url: String(url), body: JSON.parse(options.body) });
+    return new Response(JSON.stringify({
+      data: { repository: {
+        file0: { text: 'README contents\nsecond line', byteSize: 28 },
+        file1: { text: 'index contents\nsecond line', byteSize: 27 },
+        file2: { text: 'github contents\nsecond line', byteSize: 28 }
+      } }
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
   try {
     const results = await executeGithubToolCalls('token', [{
@@ -346,10 +349,12 @@ test('reads multiple repository files in one bounded parallel tool call', async 
         repository: 'owner/repo', ref: 'main', paths: ['README.md', 'src/index.js', 'src/github.js']
       }) }
     }]);
-    assert.equal(requested.length, 3, JSON.stringify({ requested, files: JSON.parse(results[0].content).files }));
+    assert.equal(requested.length, 1);
+    assert.ok(requested[0].url.endsWith('/graphql'));
+    assert.ok(requested[0].body.query.includes('README.md'));
     const payload = JSON.parse(results[0].content);
     assert.deepEqual(payload.files.map(file => file.path), ['README.md', 'src/index.js', 'src/github.js']);
-    assert.ok(payload.files.every(file => file.content.includes('content for')));
+    assert.ok(payload.files.every(file => file.content.includes('contents')));
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -443,10 +448,10 @@ test('persists immutable source contents in D1 and reuses them on the next task'
   };
   globalThis.fetch = async url => {
     fetchCalls += 1;
-    const path = new URL(url).pathname;
-    return new Response('cached body for ' + path + '\nsecond line', {
-      status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }
-    });
+    assert.ok(new URL(url).pathname.endsWith('/graphql'));
+    return new Response(JSON.stringify({
+      data: { repository: { file0: { text: 'cached body\nsecond line', byteSize: 25 } } }
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
   try {
     const args = {
