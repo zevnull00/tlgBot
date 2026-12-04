@@ -119,3 +119,28 @@ test('deleteMessage removes the previous inline menu page', async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test('sendText splits long formatted answers into valid balanced HTML messages', async () => {
+  const originalFetch = globalThis.fetch;
+  const payloads = [];
+  globalThis.fetch = async (_url, options) => {
+    payloads.push(JSON.parse(options.body));
+    return new Response(JSON.stringify({ ok: true, result: { message_id: payloads.length } }), {
+      status: 200, headers: { 'content-type': 'application/json' }
+    });
+  };
+  const source = '**Начало** ' + 'текст🙂 '.repeat(700) + ' **конец**';
+  try {
+    await sendText('bot-token', 123, source);
+    assert.ok(payloads.length > 1);
+    assert.ok(payloads.every(item => item.parse_mode === 'HTML' && item.text.length <= 4096));
+    assert.ok(payloads[0].text.startsWith('<b>Начало</b>'));
+    assert.ok(payloads.at(-1).text.endsWith('<b>конец</b>'));
+    for (const item of payloads) {
+      assert.equal((item.text.match(/<b>/g) || []).length, (item.text.match(/<\\/b>/g) || []).length);
+    }
+    assert.ok(payloads.map(item => item.text.replace(/<\\/?b>/g, '')).join('').includes('текст🙂'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
