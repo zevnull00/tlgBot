@@ -345,3 +345,22 @@ export async function getGithubConnectionStatus(token) {
     requestId: response.headers.get('x-github-request-id') || ''
   };
 }
+
+
+export const GITHUB_TOOLS = [{
+  type: 'function',
+  function: {
+    name: 'github_api',
+    description: 'Выполнить один запрос к GitHub REST API от имени пользователя. Используй для чтения репозиториев, дерева и файлов, поиска кода, веток, коммитов, pull requests, issues и GitHub Actions. Для изменения кода используй отдельную ветку и создавай pull request. Не удаляй репозитории и не меняй настройки безопасности.',
+    parameters: {
+      type: 'object',
+      properties: {
+        method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], description: 'HTTP-метод GitHub API' },
+        path: { type: 'string', description: 'Относительный путь API, начинающийся с /, например /repos/owner/repo/git/trees/main?recursive=1' },
+        body: { type: 'object', description: 'JSON-тело запроса для POST, PUT или PATCH' }
+      },
+      required: ['method', 'path'],
+      additionalProperties: false
+    }
+  }
+}];
