@@ -1,4 +1,4 @@
-import { answerCallback, downloadTelegramFile, editText, sendText, sendTyping } from './telegram.js';
+import { answerCallback, deleteMessage, downloadTelegramFile, editText, sendText, sendTyping } from './telegram.js';
 import { createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { estimateCostRub, formatModelPrice, formatRub } from './pricing.js';
@@ -44,7 +44,7 @@ async function sendMenu(env, chat, user) {
     'Привет! Я REG.AI — бот для работы с моделями REG.RU AI.\n\nТекущая модель: ' + (user.selected_model || 'не выбрана') +
     '\n\nНапиши сообщение, чтобы начать диалог. Настройки — в меню ниже.', { reply_markup: MENU });
 }
-async function showModels(env, chat, page = 0) {
+async function showModels(env, chat, page = 0, previousMessageId = null) {
   const models = await getModels(env.REGCLOUD_API_KEY), size = 8;
   const pages = Math.max(1, Math.ceil(models.length / size)), p = Math.min(Math.max(0, Number(page) || 0), pages - 1);
   const start = p * size;
@@ -55,6 +55,11 @@ async function showModels(env, chat, page = 0) {
   if (nav.length) rows.push(nav);
   rows.push([{ text: '↩️ Меню', callback_data: 'menu' }]);
   await sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Доступные модели REG.RU · страница ' + (p + 1) + '/' + pages, { reply_markup: { inline_keyboard: rows } });
+  if (previousMessageId) {
+    await deleteMessage(env.TELEGRAM_BOT_TOKEN, chat, previousMessageId).catch(error =>
+      console.warn('Could not delete previous model page:', error?.message || error)
+    );
+  }
 }
 async function showUsage(env, chat, user) {
   const input = Number(user.prompt_tokens || 0), output = Number(user.completion_tokens || 0);
@@ -238,7 +243,7 @@ async function handleCallback(env, cb) {
   if (data === 'usage') return showUsage(env, chat, user);
   if (data === 'new') { await createChat(env, user); return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Создал новый диалог. Пиши сообщение.', { reply_markup: MENU }); }
   if (data === 'filehelp') return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Прикрепи документ к сообщению. Поддерживаются PDF с текстовым слоем, DOCX, TXT, Markdown, CSV, JSON и файлы исходного кода. Лимит: 10 МБ; PDF — до 80 страниц; извлечённый текст — до 30 000 символов. Сканированные PDF без OCR не распознаются.', { reply_markup: MENU });
-  if (data.startsWith('models:')) return showModels(env, chat, Number(data.split(':')[1]));
+  if (data.startsWith('models:')) return showModels(env, chat, Number(data.split(':')[1]), cb.message?.message_id || null);
   if (data.startsWith('model:')) {
     const model = (await getModels(env.REGCLOUD_API_KEY))[Number(data.split(':')[1])];
     if (!model) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Модель не найдена. Открой список ещё раз.');

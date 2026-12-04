@@ -93,10 +93,11 @@ export async function extractDocumentText(fileName, mimeType, bytes) {
   text = String(text || '').replace(/\u0000/g, '').trim();
   if (!text) throw new Error('В файле не удалось найти текст.');
 
-  const truncated = text.length > MAX_EXTRACTED_CHARS;
-  if (truncated) text = `${text.slice(0, MAX_EXTRACTED_CHARS)}\n\n[Текст обрезан: достигнут лимит ${MAX_EXTRACTED_CHARS} символов.]`;
+  if (text.length > MAX_EXTRACTED_CHARS) {
+    throw new Error('Из файла извлечено ' + text.length + ' символов, что превышает текущий безопасный лимит ' + MAX_EXTRACTED_CHARS + '. Файл не был отправлен модели частично. Раздели документ на несколько частей и отправь их отдельными сообщениями.');
+  }
 
-  return { text, details, truncated, originalChars: String(text).length };
+  return { text, details, truncated: false, originalChars: text.length };
 }
 
 export const FILE_LIMIT_BYTES = MAX_DOWNLOAD_BYTES;

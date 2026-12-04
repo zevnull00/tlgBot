@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { editText, markdownToTelegramHtml, sendText } from '../src/telegram.js';
+import { deleteMessage, editText, markdownToTelegramHtml, sendText } from '../src/telegram.js';
 
 test('editText updates the persistent Telegram progress message', async () => {
   const originalFetch = globalThis.fetch;
@@ -95,6 +95,51 @@ test('Telegram API requests have a bounded timeout', async () => {
     await sendText('bot-token', 123, 'hello');
     assert.ok(requestOptions.signal instanceof AbortSignal);
     assert.equal(requestOptions.signal.aborted, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('deleteMessage removes the previous inline menu page', async () => {
+  const originalFetch = globalThis.fetch;
+  let requestUrl = '';
+  let requestPayload = null;
+  globalThis.fetch = async (url, options) => {
+    requestUrl = String(url);
+    requestPayload = JSON.parse(options.body);
+    return new Response(JSON.stringify({ ok: true, result: true }), {
+      status: 200, headers: { 'content-type': 'application/json' }
+    });
+  };
+  try {
+    assert.equal(await deleteMessage('bot-token', 123, 456), true);
+    assert.match(requestUrl, /\/botbot-token\/deleteMessage$/);
+    assert.deepEqual(requestPayload, { chat_id: 123, message_id: 456 });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('sendText splits long formatted answers into valid balanced HTML messages', async () => {
+  const originalFetch = globalThis.fetch;
+  const payloads = [];
+  globalThis.fetch = async (_url, options) => {
+    payloads.push(JSON.parse(options.body));
+    return new Response(JSON.stringify({ ok: true, result: { message_id: payloads.length } }), {
+      status: 200, headers: { 'content-type': 'application/json' }
+    });
+  };
+  const source = '**Начало** ' + 'текст🙂 '.repeat(700) + ' **конец**';
+  try {
+    await sendText('bot-token', 123, source);
+    assert.ok(payloads.length > 1);
+    assert.ok(payloads.every(item => item.parse_mode === 'HTML' && item.text.length <= 4096));
+    assert.ok(payloads[0].text.startsWith('<b>Начало</b>'));
+    assert.ok(payloads.at(-1).text.endsWith('<b>конец</b>'));
+    for (const item of payloads) {
+      assert.equal(item.text.split('<b>').length, item.text.split('</b>').length);
+    }
+    assert.ok(payloads.map(item => item.text.split('<b>').join('').split('</b>').join('')).join('').includes('текст🙂'));
   } finally {
     globalThis.fetch = originalFetch;
   }

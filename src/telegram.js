@@ -82,39 +82,60 @@ export function markdownToTelegramHtml(markdown) {
   return text;
 }
 
-function splitText(text, limit = 3900) {
+function splitTelegramHtml(html, limit = 3900) {
+  const tokens = String(html ?? '').match(/<[^>]+>|&(?:amp|lt|gt|quot|#39|#\d+|#x[0-9a-f]+);|[^<&]+|[<&]/gi) || [];
   const chunks = [];
-  let rest = String(text ?? '');
-  while (rest.length > limit) {
-    let cut = rest.lastIndexOf('\n', limit);
-    if (cut < limit * 0.55) cut = rest.lastIndexOf(' ', limit);
-    if (cut < limit * 0.55) cut = limit;
-    // Avoid cutting a UTF-16 surrogate pair in half.
-    if (cut > 0 && /[\uD800-\uDBFF]/.test(rest[cut - 1])) cut -= 1;
-    chunks.push(rest.slice(0, cut));
-    rest = rest.slice(cut).trimStart();
+  let chunk = '';
+  let visibleLength = 0;
+  const stack = [];
+  const reopen = () => stack.map(tag => tag.open).join('');
+  const close = () => stack.slice().reverse().map(tag => tag.close).join('');
+  const flush = () => {
+    if (!chunk) return;
+    chunks.push(chunk + close());
+    chunk = reopen();
+    visibleLength = 0;
+  };
+  for (const token of tokens) {
+    if (token.startsWith('</')) {
+      const name = token.slice(2, -1).toLowerCase();
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i].name === name) { stack.length = i; break; }
+      }
+      chunk += token;
+    } else if (token.startsWith('<')) {
+      const match = token.match(/^<([a-z]+)(?:\s[^>]*)?>$/i);
+      chunk += token;
+      if (match && !token.endsWith('/>')) {
+        const name = match[1].toLowerCase();
+        stack.push({ name, open: token, close: '</' + name + '>' });
+      }
+    } else {
+      const units = token.startsWith('&') && token.endsWith(';') ? [token] : Array.from(token);
+      for (const unit of units) {
+        if (visibleLength >= limit) flush();
+        chunk += unit;
+        visibleLength += unit.startsWith('&') && unit.endsWith(';') ? 1 : unit.length;
+      }
+    }
   }
-  if (rest || chunks.length === 0) chunks.push(rest);
-  return chunks;
+  if (chunk) chunks.push(chunk + close());
+  return chunks.length ? chunks : [''];
 }
 
 export async function sendText(token, chatId, text, extra = {}) {
-  const chunks = splitText(text);
+  const chunks = splitTelegramHtml(markdownToTelegramHtml(text));
   let result;
   for (let i = 0; i < chunks.length; i += 1) {
     result = await telegramCall(token, 'sendMessage', {
       chat_id: chatId,
-      text: markdownToTelegramHtml(chunks[i]),
+      text: chunks[i],
       parse_mode: 'HTML',
       disable_web_page_preview: true,
       ...(i === chunks.length - 1 ? extra : {}),
     });
   }
   return result;
-}
-
-export async function sendTyping(token, chatId) {
-  return telegramCall(token, 'sendChatAction', { chat_id: chatId, action: 'typing' });
 }
 
 export async function editText(token, chatId, messageId, text, extra = {}) {
@@ -126,6 +147,14 @@ export async function editText(token, chatId, messageId, text, extra = {}) {
     disable_web_page_preview: true,
     ...extra,
   });
+}
+
+export async function sendTyping(token, chatId) {
+  return telegramCall(token, 'sendChatAction', { chat_id: chatId, action: 'typing' });
+}
+
+export async function deleteMessage(token, chatId, messageId) {
+  return telegramCall(token, 'deleteMessage', { chat_id: chatId, message_id: messageId });
 }
 
 export async function answerCallback(token, callbackQueryId, text) {
