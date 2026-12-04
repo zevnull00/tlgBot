@@ -1,5 +1,37 @@
 const BASE_URL = 'https://ai.reg.cloud/v1';
 
+/**
+ * Keep the agent context bounded. System instructions and the newest task stay;
+ * old conversation turns are dropped before they can be resent on every tool round.
+ */
+export function compactAgentMessages(messages, { maxMessages = 8, maxChars = 24000 } = {}) {
+  const source = Array.isArray(messages) ? messages : [];
+  const system = source.filter(message => message?.role === 'system');
+  let recent = source.filter(message => message?.role !== 'system').slice(-Math.max(2, maxMessages));
+  let output = [...system, ...recent];
+  const size = value => JSON.stringify(value).length;
+
+  while (recent.length > 2 && size(output) > maxChars) {
+    recent = recent.slice(1);
+    output = [...system, ...recent];
+  }
+
+  if (size(output) > maxChars) {
+    // Preserve the newest user request and latest tool exchange, but trim oversized
+    // older context rather than repeatedly billing the same transcript.
+    for (let i = 0; i < recent.length - 2 && size(output) > maxChars; i += 1) {
+      const message = recent[i];
+      if (typeof message?.content === 'string' && message.content.length > 1200) {
+        recent[i] = { ...message, content: message.content.slice(0, 1200) + '\\n[старый контекст сокращён]' };
+        output = [...system, ...recent];
+      }
+    }
+  }
+
+  return output;
+}
+
+
 async function apiRequest(apiKey, path, options = {}, timeoutMs = 60000) {
   let response;
   try {

@@ -252,3 +252,33 @@ test('serializes named batch tools into the legacy XML fallback envelope', async
     assert.equal(parsed.malformedCount, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test('compacts agent history while preserving system instructions and newest task', async () => {
+  const { compactAgentMessages } = await import('../src/regcloud.js');
+  const messages = [
+    { role: 'system', content: 'system rules' },
+    ...Array.from({ length: 14 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'old-' + i + '-' + 'x'.repeat(500) })),
+    { role: 'user', content: 'CURRENT TASK' }
+  ];
+  const compacted = compactAgentMessages(messages, { maxMessages: 6, maxChars: 5000 });
+  assert.equal(compacted[0].role, 'system');
+  assert.equal(compacted.at(-1).content, 'CURRENT TASK');
+  assert.ok(compacted.length <= 7);
+  assert.ok(JSON.stringify(compacted).length <= 5000);
+});
+
+test('does not silently retain an unbounded old transcript in agent context', async () => {
+  const { compactAgentMessages } = await import('../src/regcloud.js');
+  const messages = [
+    { role: 'system', content: 'rules' },
+    { role: 'user', content: 'old question ' + 'a'.repeat(10000) },
+    { role: 'assistant', content: 'old answer ' + 'b'.repeat(10000) },
+    { role: 'user', content: 'new task' },
+    { role: 'tool', content: 'latest tool result' }
+  ];
+  const compacted = compactAgentMessages(messages, { maxMessages: 4, maxChars: 3000 });
+  assert.equal(compacted.at(-2).content, 'new task');
+  assert.equal(compacted.at(-1).content, 'latest tool result');
+  assert.ok(JSON.stringify(compacted).length <= 3000);
+});
