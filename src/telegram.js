@@ -115,7 +115,7 @@ function splitTelegramHtml(html, limit = 3900) {
       for (const unit of units) {
         if (visibleLength >= limit) flush();
         chunk += unit;
-        visibleLength += 1;
+        visibleLength += unit.startsWith('&') && unit.endsWith(';') ? 1 : unit.length;
       }
     }
   }
