@@ -108,17 +108,29 @@ test('caches the REG.RU model catalogue between requests', async () => {
 });
 
 
-test('preserves structured REG.RU tool_calls as a GitHub tool envelope', async () => {
+test('preserves native structured tool_calls and sends tool schemas to REG.RU', async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(JSON.stringify({
-    choices: [{ message: { content: null, tool_calls: [{
-      type: 'function', function: { name: 'github_api', arguments: '{"method":"GET","path":"/user/repos"}' }
-    }] }, finish_reason: 'tool_calls' }],
-    usage: { prompt_tokens: 3, completion_tokens: 4 }
-  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  let payload;
+  globalThis.fetch = async (_url, options) => {
+    payload = JSON.parse(options.body);
+    return new Response(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{
+        id: 'call_123', type: 'function',
+        function: { name: 'github_api', arguments: '{"method":"GET","path":"/user/repos"}' }
+      }] }, finish_reason: 'tool_calls' }],
+      usage: { prompt_tokens: 3, completion_tokens: 4 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
   try {
-    const result = await createCompletion('api-key', { model: 'test-model', messages: [{ role: 'user', content: 'list repos' }] });
-    assert.match(result.answer, /<github_tool_call>/);
-    assert.ok(result.answer.includes('"path":"/user/repos"'));
+    const tools = [{ type: 'function', function: { name: 'github_api', parameters: { type: 'object' } } }];
+    const result = await createCompletion('api-key', {
+      model: 'test-model', messages: [{ role: 'user', content: 'list repos' }], tools
+    });
+    assert.deepEqual(payload.tools, tools);
+    assert.equal(payload.tool_choice, 'auto');
+    assert.equal(result.toolCalls[0].id, 'call_123');
+    assert.equal(result.toolCalls[0].function.name, 'github_api');
+    assert.equal(result.message.role, 'assistant');
+    assert.equal(result.answer, '');
   } finally { globalThis.fetch = originalFetch; }
 });
