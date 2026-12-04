@@ -1,0 +1,2 @@
+ALTER TABLE users ADD COLUMN estimated_cost_rub REAL NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN estimated_cost_rub REAL NOT NULL DEFAULT 0;
