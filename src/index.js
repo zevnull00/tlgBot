@@ -218,7 +218,8 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
       const toolResults = await withProgressHeartbeat(
         () => executeGithubToolCalls(env.GITHUB_TOKEN, structuredCalls, {
           fileCache: githubFileCache,
-          concurrency: 4
+          concurrency: 4,
+          db: env.DB
         }),
         onProgress,
         'GitHub выполняет параллельные операции'
@@ -234,7 +235,8 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
       const toolResults = await withProgressHeartbeat(
         () => executeGithubToolCalls(env.GITHUB_TOKEN, parsed.calls, {
           fileCache: githubFileCache,
-          concurrency: 4
+          concurrency: 4,
+          db: env.DB
         }),
         onProgress,
         'GitHub выполняет операции'

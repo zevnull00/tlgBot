@@ -411,3 +411,58 @@ test('rejects unsafe paths and branch names in batch GitHub writes', async () =>
   }]);
   assert.match(results[0].content, /Недопустимое имя новой ветки/);
 });
+
+
+test('persists immutable source contents in D1 and reuses them on the next task', async () => {
+  const originalFetch = globalThis.fetch;
+  const stored = new Map();
+  let fetchCalls = 0;
+  const db = {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            async all() {
+              const paths = args.slice(2);
+              return { results: paths.filter(path => stored.has(path)).map(path => ({ path, content: stored.get(path) })) };
+            },
+            async run() {
+              if (sql.includes('INSERT OR REPLACE INTO github_file_cache')) {
+                stored.set(args[2], args[3]);
+              }
+              return { success: true };
+            }
+          };
+        }
+      };
+    },
+    async batch(statements) {
+      for (const statement of statements) await statement.run();
+      return [];
+    }
+  };
+  globalThis.fetch = async url => {
+    fetchCalls += 1;
+    const path = new URL(url).pathname;
+    return new Response('cached body for ' + path + '\nsecond line', {
+      status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }
+    });
+  };
+  try {
+    const args = {
+      repository: 'owner/repo',
+      ref: '0123456789abcdef0123456789abcdef01234567',
+      paths: ['src/index.js']
+    };
+    const first = await executeGithubToolCalls('token', [{
+      id: 'first', function: { name: 'github_read_files', arguments: JSON.stringify(args) }
+    }], { db });
+    const second = await executeGithubToolCalls('token', [{
+      id: 'second', function: { name: 'github_read_files', arguments: JSON.stringify(args) }
+    }], { db });
+    assert.equal(fetchCalls, 1);
+    assert.equal(JSON.parse(first[0].content).files[0].cache_hit, false);
+    assert.equal(JSON.parse(second[0].content).files[0].cache_hit, true);
+    assert.ok(JSON.parse(second[0].content).files[0].content.includes('cached body'));
+  } finally { globalThis.fetch = originalFetch; }
+});

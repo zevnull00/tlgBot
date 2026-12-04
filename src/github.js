@@ -15,7 +15,7 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
   'Допустимые method: GET, POST, PUT, PATCH, DELETE. path — путь API относительно https://api.github.com, обязательно начинается с /. body — JSON-объект для POST/PUT/PATCH, если нужен.',
   'После получения результата продолжай работу: проверяй результаты и выполняй следующие необходимые действия. Не утверждай, что действие выполнено, пока API не подтвердил успех.',
   'Для первичного аудита репозитория сначала один раз получи GET /repos/{owner}/{repo}/git/trees/{branch}?recursive=1 и изучи имена и размеры файлов. Затем читай README, package/config, entrypoint и только связанные с задачей модули. Не перечитывай уже полученные файлы и диапазоны.',
-  'Для чтения исходников используй GET /repos/{owner}/{repo}/contents/{path}?ref={branch}&start_line=1&end_line=180. Большие файлы читай диапазонами; Worker кэширует сырой текст файла на время одной задачи, поэтому разные диапазоны одного файла не должны повторно скачивать его из GitHub.',
+  'Для чтения исходников предпочитай github_read_files: передавай несколько путей и branch или commit SHA. Worker разрешает ветку в commit SHA, кэширует содержимое небольших файлов в D1 между задачами и использует ключ repo+commit SHA+path, поэтому при неизменном commit повторное скачивание не требуется. Большие файлы читай диапазонами start_line/end_line; внутри одной задачи диапазоны используют общий raw cache.',
   'Когда доступны несколько независимых GitHub-запросов, вызывай их в одном ответе параллельно. Не делай параллельными зависимые операции: сначала дождись результата создания ветки/коммита, прежде чем использовать его SHA.',
   'Для пакетного чтения нескольких исходников в одном шаге используй github_read_files: передай repository, ref и массив paths. Он параллельно загрузит файлы и вернёт содержимое с диапазонами строк.',
   'Для пакетной записи нескольких файлов одним коммитом используй github_commit_files: передай repository, base_branch, branch_name, commit_message, files и pull_request. Инструмент создаёт Git tree/commit/ref и при необходимости Pull Request; не создавай отдельный Contents API commit на каждый файл.',
@@ -403,17 +403,54 @@ function validateRepositoryName(repository) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) throw new Error('repository должен иметь формат owner/name.');
   return value;
 }
-export async function executeGithubReadFiles(token, args, fileCache = new Map()) {
+export async function executeGithubReadFiles(token, args, fileCache = new Map(), db = null) {
   const repository = validateRepositoryName(args?.repository);
-  const ref = String(args?.ref || 'main').trim();
+  const requestedRef = String(args?.ref || 'main').trim();
   const paths = Array.isArray(args?.paths) ? args.paths : [];
-  if (!ref || ref.length > 255) throw new Error('Укажи корректную ветку или commit ref.');
-  if (!paths.length || paths.length > 20) throw new Error('github_read_files принимает от 1 до 20 путей.');
+  const startLine = Math.max(1, Math.floor(Number(args?.start_line) || 1));
+  const endLine = Math.max(startLine, Math.min(
+    Math.floor(Number(args?.end_line) || (startLine + MAX_FILE_CHUNK_LINES - 1)),
+    startLine + MAX_FILE_CHUNK_LINES - 1
+  ));
+  if (!requestedRef || requestedRef.length > 255) throw new Error('Укажи корректную ветку или commit ref.');
+  if (!paths.length || paths.length > 20) throw new Error('github_read_files принимает от 1 до 20 путей за один пакет.');
   const normalized = paths.map(value => String(value || '').trim());
   if (normalized.some(path => !path || path.startsWith('/') || path.split('/').includes('..'))) {
     throw new Error('Пути файлов должны быть относительными путями внутри репозитория.');
   }
+
+  let commitSha = requestedRef;
+  if (!/^[0-9a-f]{40}$/i.test(requestedRef)) {
+    const refCacheKey = 'github-ref:' + repository + ':' + requestedRef;
+    commitSha = fileCache.get(refCacheKey);
+    if (!commitSha) {
+      const refData = parseGithubToolOutput(await executeGithubRequest(token, {
+        method: 'GET',
+        path: '/repos/' + repository + '/git/ref/heads/' + encodeGithubPath(requestedRef)
+      }, fileCache));
+      commitSha = refData?.object?.sha;
+      if (!commitSha) throw new Error('GitHub не вернул commit SHA для ветки ' + requestedRef + '.');
+      fileCache.set(refCacheKey, commitSha);
+    }
+  }
+
+  const cachedByPath = new Map();
+  if (db && typeof db.prepare === 'function') {
+    try {
+      const placeholders = normalized.map(() => '?').join(', ');
+      const query = await db.prepare(
+        'SELECT path, content FROM github_file_cache WHERE repository = ? AND commit_sha = ? AND path IN (' + placeholders + ')'
+      ).bind(repository, commitSha, ...normalized).all();
+      for (const row of query.results || []) {
+        if (typeof row.content === 'string') cachedByPath.set(row.path, row.content);
+      }
+    } catch (error) {
+      console.warn('GitHub persistent cache read failed:', error?.message || error);
+    }
+  }
+
   const results = new Array(normalized.length);
+  const pendingWrites = [];
   let next = 0;
   const workers = Array.from({ length: Math.min(4, normalized.length) }, async () => {
     while (true) {
@@ -421,16 +458,49 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map())
       if (index >= normalized.length) return;
       const path = normalized[index];
       try {
-        const query = new URLSearchParams({ ref, start_line: '1', end_line: String(MAX_FILE_CHUNK_LINES) });
-        const output = await executeGithubRequest(token, {
-          method: 'GET',
-          path: '/repos/' + repository + '/contents/' + encodeGithubPath(path) + '?' + query.toString()
-        }, fileCache);
-        const data = parseGithubToolOutput(output);
+        let rawContent = cachedByPath.get(path);
+        let cacheHit = typeof rawContent === 'string';
+        let data;
+        if (cacheHit) {
+          const allLines = rawContent.split(/\r?\n/);
+          const selected = allLines.slice(startLine - 1, endLine);
+          let content = '';
+          let included = 0;
+          for (const line of selected) {
+            const addition = (included ? '\n' : '') + line;
+            if (content.length + addition.length > MAX_FILE_CHUNK_CHARS) break;
+            content += addition;
+            included += 1;
+          }
+          const actualEnd = included ? startLine + included - 1 : startLine - 1;
+          data = {
+            start_line: startLine, end_line: actualEnd, total_lines: allLines.length,
+            content, truncated: actualEnd < endLine,
+            has_more: actualEnd < allLines.length,
+            next_start_line: actualEnd < allLines.length ? actualEnd + 1 : null
+          };
+        } else {
+          const query = new URLSearchParams({
+            ref: commitSha, start_line: String(startLine), end_line: String(endLine)
+          });
+          const filePath = '/repos/' + repository + '/contents/' + encodeGithubPath(path);
+          const output = await executeGithubRequest(token, {
+            method: 'GET', path: filePath + '?' + query.toString()
+          }, fileCache);
+          data = parseGithubToolOutput(output);
+          const cacheUrl = new URL(filePath, API_BASE);
+          cacheUrl.searchParams.set('ref', commitSha);
+          const responseData = fileCache.get(cacheUrl.toString());
+          if (responseData && typeof responseData.raw === 'string') {
+            rawContent = responseData.raw;
+            if (rawContent.length <= 120000) pendingWrites.push({ path, content: rawContent });
+          }
+        }
         results[index] = {
           path, start_line: data.start_line, end_line: data.end_line,
           total_lines: data.total_lines, content: data.content,
-          truncated: data.truncated, next_start_line: data.next_start_line
+          truncated: data.truncated, next_start_line: data.next_start_line,
+          cache_hit: cacheHit
         };
       } catch (error) {
         results[index] = { path, error: String(error?.message || error).slice(0, 800) };
@@ -438,7 +508,21 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map())
     }
   });
   await Promise.all(workers);
-  let remaining = 32000;
+
+  if (db && pendingWrites.length) {
+    try {
+      const statements = pendingWrites.map(file => db.prepare(
+        'INSERT OR REPLACE INTO github_file_cache (repository, commit_sha, path, content, content_chars, cached_at) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)'
+      ).bind(repository, commitSha, file.path, file.content, file.content.length));
+      if (typeof db.batch === 'function') await db.batch(statements);
+      else await Promise.all(statements.map(statement => statement.run()));
+    } catch (error) {
+      console.warn('GitHub persistent cache write failed:', error?.message || error);
+    }
+  }
+
+  const MAX_BATCH_OUTPUT_CHARS = 32000;
+  let remaining = MAX_BATCH_OUTPUT_CHARS;
   const files = results.map(file => {
     if (!file || file.error) return file;
     const content = String(file.content || '');
@@ -447,8 +531,9 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map())
     remaining = 0;
     return { ...file, content: clipped, truncated: true, batch_truncated: true };
   });
-  return JSON.stringify({ repository, ref, files });
+  return JSON.stringify({ repository, ref: requestedRef, commit_sha: commitSha, files });
 }
+
 export async function executeGithubCommitFiles(token, args) {
   const repository = validateRepositoryName(args?.repository);
   const baseBranch = String(args?.base_branch || '').trim();
@@ -518,7 +603,8 @@ export async function executeGithubCommitFiles(token, args) {
 
 export async function executeGithubToolCalls(token, calls, {
   fileCache = new Map(),
-  concurrency = 4
+  concurrency = 4,
+  db = null
 } = {}) {
   const safeConcurrency = Math.max(1, Math.min(4, Math.floor(Number(concurrency) || 4)));
   const results = new Array(calls.length);
@@ -534,7 +620,7 @@ export async function executeGithubToolCalls(token, calls, {
         const rawArgs = fn.arguments ?? call.arguments ?? call.args ?? '{}';
         const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs;
         const toolName = fn.name || call.name || call.tool || 'github_api';
-        if (toolName === 'github_read_files') output = await executeGithubReadFiles(token, args, fileCache);
+        if (toolName === 'github_read_files') output = await executeGithubReadFiles(token, args, fileCache, db);
         else if (toolName === 'github_commit_files') output = await executeGithubCommitFiles(token, args);
         else output = await executeGithubRequest(token, args, fileCache);
       } catch (error) {
