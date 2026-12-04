@@ -83,6 +83,101 @@ export async function executeGithubRequest(token, input) {
 }
 
 
+export function isRepositoryListRequest(text) {
+  const value = String(text || '').toLowerCase().replace(/ё/g, 'е');
+  const hasRepository = /репозитор|repositories|\brepos?\b/i.test(value);
+  const hasListIntent = /покаж|вывед|спис|перечис|show|list|display|get/i.test(value);
+  const refersToOwn = /\bмои?\b|\bmy\b|моего аккаунта|моем аккаунте/i.test(value);
+  return hasRepository && (hasListIntent || refersToOwn);
+}
+
+export async function listAuthenticatedUserRepositories(token, options = {}) {
+  const normalizedToken = String(token || '').trim();
+  if (!normalizedToken) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
+  const maxPages = Math.max(1, Math.min(20, Number(options.maxPages) || 10));
+  const headers = {
+    authorization: 'Bearer ' + normalizedToken,
+    'user-agent': GITHUB_USER_AGENT,
+    accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28'
+  };
+  let url = new URL('/user/repos?per_page=100&sort=updated&direction=desc', API_BASE);
+  const repositories = [];
+  let pagesFetched = 0;
+
+  while (url && pagesFetched < maxPages) {
+    if (url.origin !== API_BASE) throw new Error('GitHub вернул ссылку пагинации за пределы api.github.com.');
+    pagesFetched += 1;
+    if (typeof options.onPage === 'function') await options.onPage(pagesFetched);
+
+    const response = await fetch(url.toString(), {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(15000)
+    });
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new Error('GitHub вернул некорректный ответ при получении списка репозиториев.');
+    }
+    if (!response.ok) {
+      throw new Error(formatGithubAuthError(response, payload, getTokenType(normalizedToken)));
+    }
+    if (!Array.isArray(payload)) {
+      throw new Error('GitHub вернул неожиданный формат списка репозиториев.');
+    }
+
+    repositories.push(...payload.map(repository => ({
+      name: String(repository.full_name || repository.name || 'Без названия'),
+      description: repository.description == null ? '' : String(repository.description),
+      url: String(repository.html_url || ''),
+      updatedAt: String(repository.updated_at || '')
+    })));
+
+    const link = response.headers.get('link') || '';
+    const next = link.match(/<([^>]+)>;\s*rel="next"/);
+    url = next ? new URL(next[1]) : null;
+  }
+
+  repositories.sort((a, b) => Date.parse(b.updatedAt || 0) - Date.parse(a.updatedAt || 0));
+  return {
+    repositories,
+    pagesFetched,
+    truncated: Boolean(url)
+  };
+}
+
+export function formatRepositoryList(result) {
+  const repositories = Array.isArray(result?.repositories) ? result.repositories : [];
+  if (!repositories.length) return '🐙 В доступных репозиториях GitHub ничего не найдено.';
+
+  const lines = [
+    '🐙 Репозитории GitHub: ' + repositories.length,
+    'Сортировка: по последнему обновлению, сначала новые.',
+    ''
+  ];
+
+  repositories.forEach((repository, index) => {
+    const date = repository.updatedAt && !Number.isNaN(Date.parse(repository.updatedAt))
+      ? new Date(repository.updatedAt).toISOString().replace('T', ' ').slice(0, 16) + ' UTC'
+      : 'дата неизвестна';
+    lines.push(
+      (index + 1) + '. ' + repository.name,
+      'Описание: ' + (repository.description.trim() || 'не указано'),
+      'Обновлён: ' + date,
+      repository.url,
+      ''
+    );
+  });
+
+  if (result.truncated) {
+    lines.push('⚠️ Показаны первые ' + repositories.length + ' репозиториев. Сработал защитный предел пагинации.');
+  }
+  return lines.join('\n').trim();
+}
+
+
 function getTokenType(token) {
   if (token.startsWith('github_pat_')) return 'Fine-grained Personal Access Token';
   if (token.startsWith('ghp_')) return 'Personal Access Token (classic)';
