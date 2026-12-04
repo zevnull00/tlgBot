@@ -59,8 +59,8 @@ async function activeChat(env, user) {
     .bind(user.telegram_user_id).first();
 }
 async function sendMenu(env, chat, user) {
-  return presentUi(env, chat, user, 'Привет! Я REG.AI — бот для работы с моделями REG.RU AI.\\n\\nТекущая модель: ' +
-    (user.selected_model || 'не выбрана') + '\\n\\nНапиши сообщение, чтобы начать диалог. Настройки — в меню ниже.',
+  return presentUi(env, chat, user, 'Привет! Я REG.AI — бот для работы с моделями REG.RU AI.\n\nТекущая модель: ' +
+    (user.selected_model || 'не выбрана') + '\n\nНапиши сообщение, чтобы начать диалог. Настройки — в меню ниже.',
     { reply_markup: MENU });
 }
 async function showModels(env, chat, user, page = 0) {
@@ -76,9 +76,9 @@ async function showModels(env, chat, user, page = 0) {
 }
 async function showUsage(env, chat, user) {
   const input = Number(user.prompt_tokens || 0), output = Number(user.completion_tokens || 0);
-  const text = '💳 Статистика бота\\n\\nЗапросов: ' + Number(user.request_count || 0) +
-    '\\nВходящие токены: ' + input + '\\nИсходящие токены: ' + output + '\\nВсего токенов: ' + (input + output) +
-    '\\nПримерные расходы: ' + formatRub(user.estimated_cost_rub || 0) + '\\n\\nЭто оценка по тарифам и токенам, не данные биллинга.';
+  const text = '💳 Статистика бота\n\nЗапросов: ' + Number(user.request_count || 0) +
+    '\nВходящие токены: ' + input + '\nИсходящие токены: ' + output + '\nВсего токенов: ' + (input + output) +
+    '\nПримерные расходы: ' + formatRub(user.estimated_cost_rub || 0) + '\n\nЭто оценка по тарифам и токенам, не данные биллинга.';
   return presentUi(env, chat, user, text, { reply_markup: { inline_keyboard: [
     [{ text: 'Открыть REG.RU AI Models', url: 'https://cloud.reg.ru/panel/ai-models' }],
     [{ text: '↩️ Меню', callback_data: 'menu' }]
@@ -97,12 +97,12 @@ async function showHistory(env, chat, user, page = 0) {
   if ((result.results || []).length > size) nav.push({ text: 'Дальше ➡️', callback_data: 'history:' + (currentPage + 1) });
   if (nav.length) rows.push(nav);
   rows.push([{ text: '🆕 Новый диалог', callback_data: 'new' }, { text: '↩️ Меню', callback_data: 'menu' }]);
-  return presentUi(env, chat, user, conversations.length ? '🗂 Твои диалоги\\nНажми на название, чтобы открыть. 🗑 — удалить.' : '🗂 Сохранённых диалогов пока нет.', { reply_markup: { inline_keyboard: rows } });
+  return presentUi(env, chat, user, conversations.length ? '🗂 Твои диалоги\nНажми на название, чтобы открыть. 🗑 — удалить.' : '🗂 Сохранённых диалогов пока нет.', { reply_markup: { inline_keyboard: rows } });
 }
 async function confirmDeleteConversation(env, chat, user, conversationId) {
   const conversation = await env.DB.prepare('SELECT id, title FROM conversations WHERE id = ? AND telegram_user_id = ?').bind(conversationId, user.telegram_user_id).first();
   if (!conversation) return presentUi(env, chat, user, 'Этот диалог уже не найден.', { reply_markup: MENU });
-  return presentUi(env, chat, user, 'Удалить диалог «' + String(conversation.title || 'Диалог').slice(0, 120) + '»?\\nПереписка будет удалена без возможности восстановления.', { reply_markup: { inline_keyboard: [
+  return presentUi(env, chat, user, 'Удалить диалог «' + String(conversation.title || 'Диалог').slice(0, 120) + '»?\nПереписка будет удалена без возможности восстановления.', { reply_markup: { inline_keyboard: [
     [{ text: '🗑 Да, удалить', callback_data: 'deleteconfirm:' + conversation.id }],
     [{ text: '↩️ Отмена', callback_data: 'history:0' }]
   ] } });
@@ -119,7 +119,7 @@ async function deleteConversation(env, chat, user, conversationId) {
   return showHistory(env, chat, user, 0);
 }
 async function showSettings(env, chat, user) {
-  return presentUi(env, chat, user, '⚙️ Настройки\\n\\nСистемная инструкция: ' + (user.system_prompt ? 'задана' : 'не задана') + '\\nИзменить её можно командой /prompt текст.',
+  return presentUi(env, chat, user, '⚙️ Настройки\n\nСистемная инструкция: ' + (user.system_prompt ? 'задана' : 'не задана') + '\nИзменить её можно командой /prompt текст.',
     { reply_markup: { inline_keyboard: [
       [{ text: '🐙 Проверить GitHub', callback_data: 'githubstatus' }],
       [{ text: '📝 Посмотреть инструкцию', callback_data: 'promptshow' }],
@@ -128,7 +128,7 @@ async function showSettings(env, chat, user) {
     ] } });
 }
 async function confirmRestart(env, chat, user) {
-  return presentUi(env, chat, user, 'Перезапустить текущий диалог?\\n\\nСтарый диалог останется в истории. Модель, инструкция и статистика сохранятся.',
+  return presentUi(env, chat, user, 'Перезапустить текущий диалог?\n\nСтарый диалог останется в истории. Модель, инструкция и статистика сохранятся.',
     { reply_markup: { inline_keyboard: [
       [{ text: '🔄 Да, Restart', callback_data: 'restart:confirm' }],
       [{ text: '↩️ Отмена', callback_data: 'restart:cancel' }]
@@ -196,7 +196,7 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
         } catch (error) {
           output = JSON.stringify({ error: String(error?.message || error).slice(0, 1200) });
         }
-        messages.push({ role: 'user', content: '[Результат GitHub-инструмента. Продолжай задачу, если нужны действия.]\\n' + output });
+        messages.push({ role: 'user', content: '[Результат GitHub-инструмента. Продолжай задачу, если нужны действия.]\n' + output });
       }
       if (parsed.malformedCount) {
         malformedRetries += 1;
@@ -243,13 +243,13 @@ async function handleCallback(env, cb) {
     try {
       const status = await getGithubConnectionStatus(env.GITHUB_TOKEN);
       const scopes = status.scopes ? status.scopes.split(',').map(x => x.trim()).join(', ') : 'не переданы';
-      const limit = status.rateLimitRemaining ? '\\nОстаток API-лимита: ' + status.rateLimitRemaining : '';
-      return presentUi(env, chat, user, '🐙 GitHub подключён\\nАккаунт: @' + status.login + '\\nТип токена: ' + status.tokenType + '\\nРазрешения: ' + scopes + limit, { reply_markup: MENU });
+      const limit = status.rateLimitRemaining ? '\nОстаток API-лимита: ' + status.rateLimitRemaining : '';
+      return presentUi(env, chat, user, '🐙 GitHub подключён\nАккаунт: @' + status.login + '\nТип токена: ' + status.tokenType + '\nРазрешения: ' + scopes + limit, { reply_markup: MENU });
     } catch (error) {
       return presentUi(env, chat, user, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 1400), { reply_markup: MENU });
     }
   }
-  if (data === 'promptshow') return presentUi(env, chat, user, '📝 Системная инструкция\\n\\n' + (user.system_prompt || '(не задана)'), { reply_markup: MENU });
+  if (data === 'promptshow') return presentUi(env, chat, user, '📝 Системная инструкция\n\n' + (user.system_prompt || '(не задана)'), { reply_markup: MENU });
   if (data === 'promptresetask') return presentUi(env, chat, user, 'Сбросить системную инструкцию?', { reply_markup: { inline_keyboard: [
     [{ text: '♻️ Да, сбросить', callback_data: 'promptresetconfirm' }], [{ text: '↩️ Отмена', callback_data: 'settings' }]
   ] } });
@@ -396,9 +396,9 @@ async function replyToUser(env, user, chat, msg) {
     await env.DB.prepare('UPDATE conversations SET title = CASE WHEN title = ? THEN ? ELSE title END, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
       .bind('Новый диалог', title, conversation.id).run();
 
-    const finalText = answer.answer + '\\n\\n— ' + (answer.model || conversation.model_id || user.selected_model || 'REG.RU AI') +
-      '\\nТокены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens +
-      '\\nПримерная стоимость: ' + (estimatedCost === null ? 'тариф модели не найден' : formatRub(estimatedCost));
+    const finalText = answer.answer + '\n\n— ' + (answer.model || conversation.model_id || user.selected_model || 'REG.RU AI') +
+      '\nТокены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens +
+      '\nПримерная стоимость: ' + (estimatedCost === null ? 'тариф модели не найден' : formatRub(estimatedCost));
     if (statusMessage && finalText.length < 3800) {
       await editText(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id, finalText);
     } else {

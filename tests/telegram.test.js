@@ -144,3 +144,19 @@ test('sendText splits long formatted answers into valid balanced HTML messages',
     globalThis.fetch = originalFetch;
   }
 });
+
+test('renders Markdown tables as readable mobile-friendly Telegram rows', () => {
+  const html = markdownToTelegramHtml(`| Параметр | Технология A | Технология B | Технология C |
+|---|---:|---:|---:|
+| Скорость | 120 ms | 95 ms | 130 ms |
+| Память | 256 MB | 180 MB | 300 MB |
+| Поддержка | ✅ | ✅ | ❌ |`);
+
+  assert.ok(html.includes('Скорость'), html);
+  assert.ok(html.includes('Технология A:</b> 120 ms'), html);
+  assert.ok(html.includes('Технология B:</b> 95 ms'), html);
+  assert.ok(html.includes('Память'), html);
+  assert.ok(html.includes('Технология C:</b> 300 MB'), html);
+  assert.ok(!html.includes('|---'), html);
+  assert.ok(!html.includes('| Технология'), html);
+});

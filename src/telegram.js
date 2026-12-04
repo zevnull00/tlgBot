@@ -57,6 +57,45 @@ export function markdownToTelegramHtml(markdown) {
   text = text.replace(/\x60([^\x60\n]+)\x60/g,
     (_match, code) => protect('<code>' + escapeHtml(code) + '</code>'));
 
+  // Telegram has no native table layout. Render Markdown tables as compact
+  // labeled rows so they remain readable on narrow mobile screens.
+  const lines = text.split('\n');
+  const parseCells = line => {
+    let value = line.trim();
+    if (value.startsWith('|')) value = value.slice(1);
+    if (value.endsWith('|')) value = value.slice(0, -1);
+    return value.split('|').map(cell => cell.trim());
+  };
+  const isTableRow = line => line.trim().startsWith('|') && line.trim().endsWith('|');
+  const isTableSeparator = line => {
+    const cells = parseCells(line);
+    return cells.length > 1 && cells.every(cell => {
+      const dashes = cell.replace(/^:/, '').replace(/:$/, '');
+      return dashes.length >= 3 && Array.from(dashes).every(char => char === '-');
+    });
+  };
+  const formattedLines = [];
+  for (let i = 0; i < lines.length;) {
+    if (i + 1 < lines.length && isTableRow(lines[i]) && isTableSeparator(lines[i + 1])) {
+      const headers = parseCells(lines[i]);
+      const rows = [];
+      i += 2;
+      while (i < lines.length && isTableRow(lines[i])) rows.push(parseCells(lines[i++]));
+      if (headers.length > 1 && rows.length) {
+        for (const row of rows) {
+          formattedLines.push('**' + (row[0] || 'Строка') + '**');
+          for (let column = 1; column < headers.length; column += 1) {
+            formattedLines.push('• **' + headers[column] + ':** ' + (row[column] || '—'));
+          }
+          formattedLines.push('');
+        }
+      }
+    } else {
+      formattedLines.push(lines[i++]);
+    }
+  }
+  text = formattedLines.join('\n');
+
   // Only allow ordinary web and mail links in Markdown link syntax.
   text = text.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (match, label, href) => {
     if (!/^(https?:\/\/|mailto:|tel:)/i.test(href)) return match;
