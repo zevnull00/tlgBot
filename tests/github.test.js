@@ -7,6 +7,13 @@ test('parses a GitHub tool call block', () => {
   assert.deepEqual(call, { method: 'GET', path: '/user/repos' });
 });
 
+test('parses escaped GitHub tool-call tags wrapped in provider protocol markers', () => {
+  const content = '<|start|>assistant<|channel|>commentary<|message|>\\<github_tool_call>\\n{"method":"GET","path":"/user/repos?per_page=100"}\\n\\</github_tool_call}<|call|>';
+  assert.deepEqual(parseGithubToolCall(content), {
+    method: 'GET', path: '/user/repos?per_page=100'
+  });
+});
+
 test('ignores malformed or ordinary assistant text', () => {
   assert.equal(parseGithubToolCall('Обычный ответ без инструмента.'), null);
   assert.equal(parseGithubToolCall('<github_tool_call>{broken}</github_tool_call>'), null);
