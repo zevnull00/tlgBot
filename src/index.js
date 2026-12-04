@@ -1,7 +1,7 @@
 import { answerCallback, downloadTelegramFile, editText, sendText, sendTyping } from './telegram.js';
 import { createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
-import { executeGithubRequest, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, parseGithubToolCall } from './github.js';
+import { executeGithubRequest, formatRepositoryList, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, isRepositoryListRequest, listAuthenticatedUserRepositories, parseGithubToolCall } from './github.js';
 
 const MENU = { inline_keyboard: [
   [{ text: '🆕 Новый диалог', callback_data: 'new' }, { text: '🗂 Мои диалоги', callback_data: 'history:0' }],
@@ -121,34 +121,88 @@ async function showSettings(env, chat, user) {
       [{ text: '↩️ Главное меню', callback_data: 'menu' }]
     ] } });
 }
+async function withProgressHeartbeat(operation, onProgress, label, intervalMs = 12000) {
+  const startedAt = Date.now();
+  const pending = Promise.resolve().then(operation).then(
+    value => ({ ok: true, value }),
+    error => ({ ok: false, error })
+  );
+
+  while (true) {
+    let timer;
+    const tick = new Promise(resolve => {
+      timer = setTimeout(() => resolve({ type: 'tick' }), intervalMs);
+    });
+    const outcome = await Promise.race([
+      pending.then(result => ({ type: 'done', result })),
+      tick
+    ]);
+    clearTimeout(timer);
+
+    if (outcome.type === 'done') {
+      if (!outcome.result.ok) throw outcome.result.error;
+      return outcome.result.value;
+    }
+
+    const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+    await onProgress('⏳ ' + label + ' — прошло ' + elapsed + ' сек.');
+  }
+}
+
 async function completeWithAgent(env, model, messages, onProgress = async () => {}) {
   let promptTokens = 0, completionTokens = 0;
-  const maxToolCalls = 8;
+  const maxToolCalls = 5;
+  const deadline = Date.now() + 180000;
+
+  const complete = async (maxTokens, label) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new Error('Агент превысил лимит выполнения в 3 минуты. Раздели задачу на несколько более коротких шагов.');
+    }
+    return withProgressHeartbeat(
+      () => createCompletion(env.REGCLOUD_API_KEY, {
+        model, messages, maxTokens, timeoutMs: Math.min(60000, remaining)
+      }),
+      onProgress,
+      label
+    );
+  };
+
   for (let step = 0; step <= maxToolCalls; step += 1) {
     await onProgress(step === 0 ? '🧠 Модель анализирует запрос...' : '🧠 Анализирую результаты и продолжаю работу...');
-    const result = await createCompletion(env.REGCLOUD_API_KEY, { model, messages, maxTokens: 3000 });
+    const result = await complete(1800, 'Модель REG.RU формирует следующий шаг');
     promptTokens += result.usage.promptTokens;
     completionTokens += result.usage.completionTokens;
     const call = parseGithubToolCall(result.answer);
     if (!call) return { answer: result.answer, usage: { promptTokens, completionTokens } };
+
     if (step === maxToolCalls) {
       messages.push({ role: 'assistant', content: result.answer });
-      messages.push({ role: 'user', content: 'Достигнут лимит из 8 последовательных вызовов GitHub API. Подведи итог по уже полученным результатам, не начинай новые операции.' });
-      const final = await createCompletion(env.REGCLOUD_API_KEY, { model, messages, maxTokens: 1800 });
+      messages.push({ role: 'user', content: 'Достигнут лимит из 5 последовательных вызовов GitHub API. Подведи итог по уже полученным результатам, не начинай новые операции.' });
+      const final = await complete(1500, 'Модель подводит итог');
       promptTokens += final.usage.promptTokens;
       completionTokens += final.usage.completionTokens;
       return { answer: final.answer, usage: { promptTokens, completionTokens } };
     }
+
     messages.push({ role: 'assistant', content: result.answer });
     const toolMethod = String(call.method || 'GET').toUpperCase();
     const toolPath = String(call.path || '').slice(0, 140);
     await onProgress('🐙 GitHub: ' + toolMethod + ' ' + toolPath);
+
     let toolResult;
     try {
-      toolResult = await executeGithubRequest(env.GITHUB_TOKEN, call);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('Превышен общий лимит выполнения агента в 3 минуты.');
+      toolResult = await withProgressHeartbeat(
+        () => executeGithubRequest(env.GITHUB_TOKEN, call),
+        onProgress,
+        'GitHub API выполняет запрос'
+      );
     } catch (error) {
       toolResult = JSON.stringify({ error: String(error?.message || error) });
     }
+
     messages.push({ role: 'user', content: '[Результат выполнения GitHub API-запроса. Проанализируй результат и продолжай задачу, если нужны следующие действия.]\n' + toolResult });
     await onProgress('🧠 Получил результат GitHub. Проверяю данные...');
   }
@@ -240,7 +294,8 @@ async function replyToUser(env, user, chat, msg) {
       await setStatus('⚠️ В сообщении не найден текст для обработки.', { reply_markup: MENU });
       return;
     }
-    if (!user.selected_model) {
+    const repositoryListMode = isRepositoryListRequest(content);
+    if (!repositoryListMode && !user.selected_model) {
       await setStatus('⚠️ Сначала выбери модель в меню «Модель».', { reply_markup: MENU });
       return;
     }
@@ -249,28 +304,43 @@ async function replyToUser(env, user, chat, msg) {
     await env.DB.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
       .bind(conversation.id, 'user', content).run();
 
-    const result = await env.DB.prepare('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 24')
-      .bind(conversation.id).all();
+    let answer;
+    if (repositoryListMode) {
+      if (!env.GITHUB_TOKEN) throw new Error('GitHub-интеграция не настроена: отсутствует Secret GITHUB_TOKEN.');
+      const repositoryResult = await listAuthenticatedUserRepositories(env.GITHUB_TOKEN, {
+        maxPages: 10,
+        onPage: page => reportProgress('🐙 GitHub: загружаю страницу ' + page + ' списка репозиториев...')
+      });
+      await reportProgress('📊 Сортирую репозитории по последнему обновлению...');
+      answer = {
+        answer: formatRepositoryList(repositoryResult),
+        usage: { promptTokens: 0, completionTokens: 0 },
+        model: 'GitHub REST API'
+      };
+    } else {
+      const result = await env.DB.prepare('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 24')
+        .bind(conversation.id).all();
 
-    const messages = [];
-    if (user.system_prompt) messages.push({ role: 'system', content: user.system_prompt });
-    messages.push({
-      role: 'system',
-      content: GITHUB_AGENT_INSTRUCTIONS + (env.GITHUB_TOKEN
-        ? '\nGitHub-интеграция включена.'
-        : '\nGitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.')
-    });
-    for (const row of (result.results || []).reverse()) {
-      messages.push({ role: row.role, content: row.content });
+      const messages = [];
+      if (user.system_prompt) messages.push({ role: 'system', content: user.system_prompt });
+      messages.push({
+        role: 'system',
+        content: GITHUB_AGENT_INSTRUCTIONS + (env.GITHUB_TOKEN
+          ? '\nGitHub-интеграция включена.'
+          : '\nGitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.')
+      });
+      for (const row of (result.results || []).reverse()) {
+        messages.push({ role: row.role, content: row.content });
+      }
+
+      await reportProgress('🧠 Отправляю запрос выбранной модели...');
+      answer = await completeWithAgent(
+        env,
+        conversation.model_id || user.selected_model,
+        messages,
+        reportProgress
+      );
     }
-
-    await reportProgress('🧠 Отправляю запрос выбранной модели...');
-    const answer = await completeWithAgent(
-      env,
-      conversation.model_id || user.selected_model,
-      messages,
-      reportProgress
-    );
 
     await env.DB.prepare('INSERT INTO messages (conversation_id, role, content, prompt_tokens, completion_tokens) VALUES (?, ?, ?, ?, ?)')
       .bind(conversation.id, 'assistant', answer.answer, answer.usage.promptTokens, answer.usage.completionTokens).run();
@@ -281,7 +351,7 @@ async function replyToUser(env, user, chat, msg) {
     await env.DB.prepare('UPDATE conversations SET title = CASE WHEN title = ? THEN ? ELSE title END, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
       .bind('Новый диалог', title, conversation.id).run();
 
-    await sendText(env.TELEGRAM_BOT_TOKEN, chat, answer.answer + '\n\n— ' + (conversation.model_id || user.selected_model) +
+    await sendText(env.TELEGRAM_BOT_TOKEN, chat, answer.answer + '\n\n— ' + (answer.model || conversation.model_id || user.selected_model || 'REG.RU AI') +
       '\nТокены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens, { reply_markup: MENU });
     answerSent = true;
     await setStatus('✅ Готово. Ответ отправлен.', { reply_markup: MENU })
