@@ -170,8 +170,9 @@ async function withProgressHeartbeat(operation, onProgress, label, intervalMs = 
 
 async function completeWithAgent(env, model, messages, onProgress = async () => {}) {
   let promptTokens = 0, completionTokens = 0;
-  const maxToolCalls = 16, maxTurns = 24, deadline = Date.now() + 360000;
+  const maxToolCalls = 10, maxTurns = 16, deadline = Date.now() + 300000;
   let toolCalls = 0, malformedRetries = 0, mustFinalize = false;
+  const githubFileCache = new Map();
   const complete = async (maxTokens, label) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error('Агент превысил лимит выполнения в 6 минут. Раздели задачу на короткие шаги.');
@@ -198,7 +199,7 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
         await onProgress('🐙 Выполняю действие в GitHub...');
         let output;
         try {
-          output = await withProgressHeartbeat(() => executeGithubRequest(env.GITHUB_TOKEN, call), onProgress, 'GitHub выполняет операцию');
+          output = await withProgressHeartbeat(() => executeGithubRequest(env.GITHUB_TOKEN, call, githubFileCache), onProgress, 'GitHub выполняет операцию');
         } catch (error) {
           output = JSON.stringify({ error: String(error?.message || error).slice(0, 1200) });
         }
