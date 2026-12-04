@@ -102,3 +102,25 @@ test('queue consumer retries an update when processing fails', async () => {
   assert.equal(msg.state.retried, true);
   assert.deepEqual(msg.state.retryOptions, { delaySeconds: 20 });
 });
+
+test('webhook accepts commands when REG.RU API key is temporarily absent', async () => {
+  let queued = null;
+  const update = { update_id: 12346, message: { text: '/start' } };
+  const env = {
+    TELEGRAM_WEBHOOK_SECRET: 'webhook-secret',
+    TELEGRAM_BOT_TOKEN: 'telegram-token',
+    DB: {},
+    BOT_UPDATES: { send: async value => { queued = value; } },
+  };
+  const request = new Request('https://worker.example/telegram', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'X-Telegram-Bot-Api-Secret-Token': 'webhook-secret',
+    },
+    body: JSON.stringify(update),
+  });
+  const response = await worker.fetch(request, env);
+  assert.equal(response.status, 200);
+  assert.deepEqual(queued, update);
+});
