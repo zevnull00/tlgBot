@@ -186,7 +186,8 @@ export async function createCompletion(apiKey, {
   temperature = 0.6,
   timeoutMs = 60000,
   tools = undefined,
-  toolChoice = 'auto'
+  toolChoice = 'auto',
+  retryEmpty = true
 }) {
   let lastData = null;
   const startedAt = Date.now();
@@ -195,7 +196,8 @@ export async function createCompletion(apiKey, {
   let toolMode = nativeToolsActive ? 'native' : 'legacy';
 
   // An empty content field is valid when the model returned structured tool calls.
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  const maxAttempts = retryEmpty ? 2 : 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const attemptMessages = attempt === 0
       ? requestMessages
       : [

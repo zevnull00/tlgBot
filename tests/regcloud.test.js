@@ -282,3 +282,25 @@ test('does not silently retain an unbounded old transcript in agent context', as
   assert.equal(compacted.at(-1).content, 'latest tool result');
   assert.ok(JSON.stringify(compacted).length <= 3000);
 });
+
+
+test('agent can disable automatic empty-completion retry to prevent surprise duplicate billing', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({
+      model: 'test-model',
+      choices: [{ message: { content: ' ' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 12, completion_tokens: 0 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    await assert.rejects(() => createCompletion('api-key', {
+      model: 'test-model',
+      messages: [{ role: 'user', content: 'Do not retry' }],
+      retryEmpty: false
+    }), /после повторной попытки/);
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
