@@ -21,6 +21,54 @@ export async function telegramCall(token, method, payload = {}) {
   return data.result;
 }
 
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeAttribute(value) {
+  return escapeHtml(value).replace(/"/g, '&quot;');
+}
+
+export function markdownToTelegramHtml(markdown) {
+  let text = String(markdown ?? '');
+  const protectedParts = [];
+  const protect = html => {
+    const token = '\u0000TG_PART_' + protectedParts.length + '\u0000';
+    protectedParts.push([token, html]);
+    return token;
+  };
+
+  // Protect code blocks and inline code before escaping and applying emphasis.
+  text = text.replace(/\x60{3}(?:[a-zA-Z0-9_+-]+)?[ \t]*\n([\s\S]*?)(?:\n\x60{3}|\x60{3}|$)/g,
+    (_match, code) => protect('<pre>' + escapeHtml(code) + '</pre>'));
+  text = text.replace(/\x60([^\x60\n]+)\x60/g,
+    (_match, code) => protect('<code>' + escapeHtml(code) + '</code>'));
+
+  // Only allow ordinary web and mail links in Markdown link syntax.
+  text = text.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (match, label, href) => {
+    if (!/^(https?:\/\/|mailto:|tel:)/i.test(href)) return match;
+    return protect('<a href="' + escapeAttribute(href) + '">' + escapeHtml(label) + '</a>');
+  });
+
+  text = escapeHtml(text);
+  text = text.replace(/^#{1,6}[ \t]+(.+)$/gm, '<b>$1</b>');
+  text = text.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+  text = text.replace(/__([^_\n]+)__/g, '<b>$1</b>');
+  text = text.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
+  text = text.replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, '$1<i>$2</i>');
+  text = text.replace(/^\s*[-+*][ \t]+/gm, '• ');
+  text = text.replace(/^&gt;[ \t]?/gm, '› ');
+
+  for (const [token, html] of protectedParts) {
+    text = text.split(token).join(html);
+  }
+  return text;
+}
+
 function splitText(text, limit = 3900) {
   const chunks = [];
   let rest = String(text ?? '');
@@ -43,7 +91,8 @@ export async function sendText(token, chatId, text, extra = {}) {
   for (let i = 0; i < chunks.length; i += 1) {
     result = await telegramCall(token, 'sendMessage', {
       chat_id: chatId,
-      text: chunks[i],
+      text: markdownToTelegramHtml(chunks[i]),
+      parse_mode: 'HTML',
       disable_web_page_preview: true,
       ...(i === chunks.length - 1 ? extra : {}),
     });
@@ -59,7 +108,8 @@ export async function editText(token, chatId, messageId, text, extra = {}) {
   return telegramCall(token, 'editMessageText', {
     chat_id: chatId,
     message_id: messageId,
-    text: String(text ?? ''),
+    text: markdownToTelegramHtml(text),
+    parse_mode: 'HTML',
     disable_web_page_preview: true,
     ...extra,
   });
