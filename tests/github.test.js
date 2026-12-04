@@ -55,15 +55,47 @@ test('checks the GitHub token and returns only account login and scopes', async 
     assert.equal(options.headers.authorization, 'Bearer status-token');
     return new Response(JSON.stringify({ login: 'example-user', email: 'private@example.com' }), {
       status: 200,
-      headers: { 'content-type': 'application/json', 'x-oauth-scopes': 'repo, workflow' }
+      headers: { 'content-type': 'application/json', 'x-oauth-scopes': 'repo, workflow', 'x-ratelimit-remaining': '4999', 'x-github-request-id': 'ABC123' }
     });
   };
   try {
     assert.deepEqual(await getGithubConnectionStatus('status-token'), {
       login: 'example-user',
-      scopes: 'repo, workflow'
+      tokenType: 'Personal Access Token (classic)',
+      scopes: 'repo, workflow',
+      rateLimitRemaining: '4999',
+      requestId: 'ABC123'
     });
     await assert.rejects(() => getGithubConnectionStatus(''), /GITHUB_TOKEN/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test('includes GitHub 403 diagnostics without exposing the token', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ message: 'Forbidden' }), {
+    status: 403,
+    headers: {
+      'content-type': 'application/json',
+      'x-ratelimit-remaining': '0',
+      'x-ratelimit-reset': '1790000000',
+      'x-github-request-id': 'REQ-403'
+    }
+  });
+  try {
+    await assert.rejects(
+      () => getGithubConnectionStatus('ghp-secret-test-value'),
+      error => {
+        assert.match(error.message, /HTTP 403: Forbidden/);
+        assert.match(error.message, /Personal Access Token \\(classic\\)/);
+        assert.match(error.message, /Исчерпан основной лимит/);
+        assert.match(error.message, /REQ-403/);
+        assert.doesNotMatch(error.message, /ghp-secret-test-value/);
+        return true;
+      }
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }
