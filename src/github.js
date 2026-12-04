@@ -17,7 +17,10 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
   'Для первичного аудита репозитория сначала один раз получи GET /repos/{owner}/{repo}/git/trees/{branch}?recursive=1 и изучи имена и размеры файлов. Затем читай README, package/config, entrypoint и только связанные с задачей модули. Не перечитывай уже полученные файлы и диапазоны.',
   'Для чтения исходников используй GET /repos/{owner}/{repo}/contents/{path}?ref={branch}&start_line=1&end_line=180. Большие файлы читай диапазонами; Worker кэширует сырой текст файла на время одной задачи, поэтому разные диапазоны одного файла не должны повторно скачивать его из GitHub.',
   'Когда доступны несколько независимых GitHub-запросов, вызывай их в одном ответе параллельно. Не делай параллельными зависимые операции: сначала дождись результата создания ветки/коммита, прежде чем использовать его SHA.',
-  'Для изменения файлов сначала прочитай весь нужный файл и получи sha, затем используй отдельную ветку и создавай Pull Request. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
+  'Для пакетного чтения нескольких исходников в одном шаге используй github_read_files: передай repository, ref и массив paths. Он параллельно загрузит файлы и вернёт содержимое с диапазонами строк.',
+  'Для пакетной записи нескольких файлов одним коммитом используй github_commit_files: передай repository, base_branch, branch_name, commit_message, files и pull_request. Инструмент создаёт Git tree/commit/ref и при необходимости Pull Request; не создавай отдельный Contents API commit на каждый файл.',
+  'Если провайдер не поддерживает нативные инструменты и используется XML fallback, работай через github_api и Git Data API вручную.',
+  'Для изменения файлов сначала изучи необходимые файлы, затем используй отдельную ветку и создавай Pull Request. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
   'Для Actions используй /repos/{owner}/{repo}/actions/runs и связанные endpoints.',
   'Не удаляй репозитории, ветки, GitHub Secrets и не меняй настройки безопасности или права доступа без прямого указания пользователя. Не выводи токены, секреты и заголовки авторизации. Не проси пользователя присылать токен.',
   'Если GitHub не нужен для ответа, отвечай обычным текстом. Не выдавай служебные вызовы инструмента пользователю как обычный ответ.'
@@ -384,6 +387,133 @@ export async function getGithubConnectionStatus(token) {
 
 
 /** Execute independent structured GitHub calls concurrently, preserving original order. */
+
+function parseGithubToolOutput(output) {
+  const value = JSON.parse(String(output || '{}'));
+  if (value?.status >= 400) throw new Error('GitHub API HTTP ' + value.status);
+  return value?.data ?? value;
+}
+function encodeGithubPath(path) {
+  return String(path).split('/').map(segment => encodeURIComponent(segment)).join('/');
+}
+function validateRepositoryName(repository) {
+  const value = String(repository || '').trim();
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) throw new Error('repository должен иметь формат owner/name.');
+  return value;
+}
+export async function executeGithubReadFiles(token, args, fileCache = new Map()) {
+  const repository = validateRepositoryName(args?.repository);
+  const ref = String(args?.ref || 'main').trim();
+  const paths = Array.isArray(args?.paths) ? args.paths : [];
+  if (!ref || ref.length > 255) throw new Error('Укажи корректную ветку или commit ref.');
+  if (!paths.length || paths.length > 20) throw new Error('github_read_files принимает от 1 до 20 путей.');
+  const normalized = paths.map(value => String(value || '').trim());
+  if (normalized.some(path => !path || path.startsWith('/') || path.split('/').includes('..'))) {
+    throw new Error('Пути файлов должны быть относительными путями внутри репозитория.');
+  }
+  const results = new Array(normalized.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(4, normalized.length) }, async () => {
+    while (true) {
+      const index = next++;
+      if (index >= normalized.length) return;
+      const path = normalized[index];
+      try {
+        const query = new URLSearchParams({ ref, start_line: '1', end_line: String(MAX_FILE_CHUNK_LINES) });
+        const output = await executeGithubRequest(token, {
+          method: 'GET',
+          path: '/repos/' + repository + '/contents/' + encodeGithubPath(path) + '?' + query.toString()
+        }, fileCache);
+        const data = parseGithubToolOutput(output);
+        results[index] = {
+          path, start_line: data.start_line, end_line: data.end_line,
+          total_lines: data.total_lines, content: data.content,
+          truncated: data.truncated, next_start_line: data.next_start_line
+        };
+      } catch (error) {
+        results[index] = { path, error: String(error?.message || error).slice(0, 800) };
+      }
+    }
+  });
+  await Promise.all(workers);
+  let remaining = 32000;
+  const files = results.map(file => {
+    if (!file || file.error) return file;
+    const content = String(file.content || '');
+    if (content.length <= remaining) { remaining -= content.length; return file; }
+    const clipped = content.slice(0, Math.max(0, remaining));
+    remaining = 0;
+    return { ...file, content: clipped, truncated: true, batch_truncated: true };
+  });
+  return JSON.stringify({ repository, ref, files });
+}
+export async function executeGithubCommitFiles(token, args) {
+  const repository = validateRepositoryName(args?.repository);
+  const baseBranch = String(args?.base_branch || '').trim();
+  const branchName = String(args?.branch_name || '').trim();
+  const message = String(args?.commit_message || '').trim();
+  const files = Array.isArray(args?.files) ? args.files : [];
+  if (!baseBranch || !branchName || !message) throw new Error('Нужны base_branch, branch_name и commit_message.');
+  if (branchName === baseBranch || branchName.startsWith('/') || branchName.endsWith('/')
+    || branchName.includes('..') || branchName.includes('@{') || /[\s~^:?*\\[\]]/.test(branchName)
+    || branchName.split('/').some(part => !part || part.startsWith('.') || part.endsWith('.lock'))) {
+    throw new Error('Недопустимое имя новой ветки Git.');
+  }
+  if (!files.length || files.length > 40) throw new Error('github_commit_files принимает от 1 до 40 файлов.');
+  let totalChars = 0;
+  const treeEntries = files.map(file => {
+    const path = String(file?.path || '').trim();
+    if (!path || path.startsWith('/') || path.split('/').includes('..')) throw new Error('Путь каждого файла должен быть относительным путём внутри репозитория.');
+    if (file?.delete === true) return { path, mode: '100644', type: 'blob', sha: null };
+    if (typeof file?.content !== 'string') throw new Error('Для файла ' + path + ' требуется строковое поле content.');
+    totalChars += file.content.length;
+    if (totalChars > 500000) throw new Error('Суммарный размер изменений превышает 500 000 символов.');
+    return { path, mode: file.mode === '100755' ? '100755' : '100644', type: 'blob', content: file.content };
+  });
+  const ref = parseGithubToolOutput(await executeGithubRequest(token, {
+    method: 'GET', path: '/repos/' + repository + '/git/ref/heads/' + encodeGithubPath(baseBranch)
+  }));
+  const parentSha = ref?.object?.sha;
+  if (!parentSha) throw new Error('GitHub не вернул SHA базовой ветки.');
+  const parent = parseGithubToolOutput(await executeGithubRequest(token, {
+    method: 'GET', path: '/repos/' + repository + '/git/commits/' + encodeURIComponent(parentSha)
+  }));
+  const baseTreeSha = parent?.tree?.sha;
+  if (!baseTreeSha) throw new Error('GitHub не вернул SHA дерева базового коммита.');
+  const tree = parseGithubToolOutput(await executeGithubRequest(token, {
+    method: 'POST', path: '/repos/' + repository + '/git/trees',
+    body: { base_tree: baseTreeSha, tree: treeEntries }
+  }));
+  if (!tree?.sha) throw new Error('GitHub не создал Git tree.');
+  const commit = parseGithubToolOutput(await executeGithubRequest(token, {
+    method: 'POST', path: '/repos/' + repository + '/git/commits',
+    body: { message, tree: tree.sha, parents: [parentSha] }
+  }));
+  if (!commit?.sha) throw new Error('GitHub не создал commit.');
+  await executeGithubRequest(token, {
+    method: 'POST', path: '/repos/' + repository + '/git/refs',
+    body: { ref: 'refs/heads/' + branchName, sha: commit.sha }
+  });
+  let pullRequest = null;
+  if (args?.pull_request && typeof args.pull_request === 'object') {
+    pullRequest = parseGithubToolOutput(await executeGithubRequest(token, {
+      method: 'POST', path: '/repos/' + repository + '/pulls',
+      body: {
+        title: String(args.pull_request.title || message).slice(0, 240),
+        head: branchName, base: baseBranch,
+        body: String(args.pull_request.body || ''),
+        draft: Boolean(args.pull_request.draft)
+      }
+    }));
+  }
+  return JSON.stringify({
+    repository, branch: branchName, base_branch: baseBranch,
+    parent_sha: parentSha, commit_sha: commit.sha,
+    changed_files: treeEntries.map(entry => entry.path),
+    pull_request: pullRequest ? { number: pullRequest.number, url: pullRequest.html_url, title: pullRequest.title, state: pullRequest.state } : null
+  });
+}
+
 export async function executeGithubToolCalls(token, calls, {
   fileCache = new Map(),
   concurrency = 4
@@ -401,7 +531,9 @@ export async function executeGithubToolCalls(token, calls, {
       try {
         const rawArgs = fn.arguments ?? call.arguments ?? '{}';
         const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs;
-        output = await executeGithubRequest(token, args, fileCache);
+        if (fn.name === 'github_read_files') output = await executeGithubReadFiles(token, args, fileCache);
+        else if (fn.name === 'github_commit_files') output = await executeGithubCommitFiles(token, args);
+        else output = await executeGithubRequest(token, args, fileCache);
       } catch (error) {
         output = JSON.stringify({ error: String(error?.message || error).slice(0, 1200) });
       }
@@ -440,20 +572,71 @@ export function toLegacyToolMessages(messages) {
   return legacy;
 }
 
-export const GITHUB_TOOLS = [{
-  type: 'function',
-  function: {
-    name: 'github_api',
-    description: 'Выполнить один запрос к GitHub REST API от имени пользователя. Используй для чтения репозиториев, дерева и файлов, поиска кода, веток, коммитов, pull requests, issues и GitHub Actions. Для изменения кода используй отдельную ветку и создавай Pull Request. Не удаляй репозитории и не меняй настройки безопасности без прямого указания пользователя.',
-    parameters: {
-      type: 'object',
-      properties: {
-        method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], description: 'HTTP-метод GitHub API' },
-        path: { type: 'string', description: 'Относительный путь API, начинающийся с /, например /repos/owner/repo/git/trees/main?recursive=1' },
-        body: { type: 'object', description: 'JSON-тело запроса для POST, PUT или PATCH' }
-      },
-      required: ['method', 'path'],
-      additionalProperties: false
+export const GITHUB_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'github_api',
+      description: 'Один запрос к GitHub REST API для чтения, поиска, веток, коммитов, PR, Issues и Actions. Для пакетного чтения или записи предпочитай специализированные инструменты.',
+      parameters: {
+        type: 'object',
+        properties: {
+          method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] },
+          path: { type: 'string', description: 'Относительный путь API, начинающийся с /.' },
+          body: { type: 'object', description: 'JSON-тело запроса.' }
+        },
+        required: ['method', 'path'], additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'github_read_files',
+      description: 'Параллельно прочитать несколько файлов одного репозитория за один вызов инструмента. Используй после изучения Git Tree, чтобы получить README, конфигурацию и связанные исходники одним пакетом.',
+      parameters: {
+        type: 'object',
+        properties: {
+          repository: { type: 'string', description: 'owner/name' },
+          ref: { type: 'string', description: 'Ветка, tag или commit SHA; по умолчанию main.' },
+          paths: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20 }
+        },
+        required: ['repository', 'paths'], additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'github_commit_files',
+      description: 'Пакетно записать или удалить несколько файлов одним Git commit через Git Data API. Создаёт новую ветку от base_branch и может сразу открыть Pull Request. Не изменяет базовую ветку.',
+      parameters: {
+        type: 'object',
+        properties: {
+          repository: { type: 'string', description: 'owner/name' },
+          base_branch: { type: 'string' },
+          branch_name: { type: 'string', description: 'Новое уникальное имя ветки.' },
+          commit_message: { type: 'string' },
+          files: {
+            type: 'array', minItems: 1, maxItems: 40,
+            items: {
+              type: 'object',
+              properties: {
+                path: { type: 'string' }, content: { type: 'string' },
+                delete: { type: 'boolean' }, mode: { type: 'string', enum: ['100644', '100755'] }
+              },
+              required: ['path'], additionalProperties: false
+            }
+          },
+          pull_request: {
+            type: 'object',
+            properties: { title: { type: 'string' }, body: { type: 'string' }, draft: { type: 'boolean' } },
+            required: ['title', 'body'], additionalProperties: false
+          }
+        },
+        required: ['repository', 'base_branch', 'branch_name', 'commit_message', 'files'],
+        additionalProperties: false
+      }
     }
   }
-}];
+];

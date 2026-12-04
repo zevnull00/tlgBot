@@ -327,3 +327,87 @@ test('executes independent structured GitHub calls concurrently and preserves re
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test('reads multiple repository files in one bounded parallel tool call', async () => {
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async url => {
+    requested.push(String(url));
+    const path = new URL(url).pathname;
+    return new Response('content for ' + path + '\nsecond line', {
+      status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }
+    });
+  };
+  try {
+    const results = await executeGithubToolCalls('token', [{
+      id: 'read-batch',
+      function: { name: 'github_read_files', arguments: JSON.stringify({
+        repository: 'owner/repo', ref: 'main', paths: ['README.md', 'src/index.js', 'src/github.js']
+      }) }
+    }]);
+    assert.equal(requested.length, 3);
+    const payload = JSON.parse(results[0].content);
+    assert.deepEqual(payload.files.map(file => file.path), ['README.md', 'src/index.js', 'src/github.js']);
+    assert.ok(payload.files.every(file => file.content.includes('content for')));
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('writes multiple files as one Git Data commit and opens a pull request', async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    const path = new URL(url).pathname, method = options.method;
+    const body = options.body ? JSON.parse(options.body) : null;
+    requests.push({ path, method, body });
+    let payload;
+    if (path.endsWith('/git/ref/heads/main')) payload = { object: { sha: 'parent-sha' } };
+    else if (path.endsWith('/git/commits/parent-sha')) payload = { tree: { sha: 'base-tree-sha' } };
+    else if (path.endsWith('/git/trees')) {
+      assert.equal(body.base_tree, 'base-tree-sha');
+      assert.equal(body.tree.length, 2);
+      assert.equal(body.tree[0].content, 'one');
+      assert.equal(body.tree[1].content, 'two');
+      payload = { sha: 'new-tree-sha' };
+    } else if (path.endsWith('/git/commits')) {
+      assert.equal(body.tree, 'new-tree-sha');
+      assert.deepEqual(body.parents, ['parent-sha']);
+      payload = { sha: 'new-commit-sha' };
+    } else if (path.endsWith('/git/refs')) {
+      assert.equal(body.ref, 'refs/heads/agent/fast-change');
+      assert.equal(body.sha, 'new-commit-sha');
+      payload = { ref: body.ref };
+    } else if (path.endsWith('/pulls')) {
+      assert.equal(body.head, 'agent/fast-change');
+      assert.equal(body.base, 'main');
+      payload = { number: 42, html_url: 'https://github.com/owner/repo/pull/42', title: body.title, state: 'open' };
+    } else throw new Error('Unexpected GitHub request: ' + method + ' ' + path);
+    return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const results = await executeGithubToolCalls('token', [{
+      id: 'write-batch',
+      function: { name: 'github_commit_files', arguments: JSON.stringify({
+        repository: 'owner/repo', base_branch: 'main', branch_name: 'agent/fast-change',
+        commit_message: 'Optimize GitHub operations',
+        files: [{ path: 'src/one.js', content: 'one' }, { path: 'src/two.js', content: 'two' }],
+        pull_request: { title: 'Optimize GitHub operations', body: 'Batch write test', draft: true }
+      }) }
+    }]);
+    const payload = JSON.parse(results[0].content);
+    assert.equal(payload.commit_sha, 'new-commit-sha');
+    assert.equal(payload.pull_request.number, 42);
+    assert.deepEqual(requests.map(item => item.path.split('/').at(-1)), ['main', 'parent-sha', 'trees', 'commits', 'refs', 'pulls']);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('rejects unsafe paths and branch names in batch GitHub writes', async () => {
+  const results = await executeGithubToolCalls('token', [{
+    id: 'bad-write',
+    function: { name: 'github_commit_files', arguments: JSON.stringify({
+      repository: 'owner/repo', base_branch: 'main', branch_name: '../main',
+      commit_message: 'bad', files: [{ path: '../secret.txt', content: 'x' }]
+    }) }
+  }]);
+  assert.match(results[0].content, /Недопустимое имя новой ветки/);
+});

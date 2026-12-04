@@ -3,7 +3,7 @@ import { createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { estimateCostRub, formatModelPrice, formatRub } from './pricing.js';
 import { versionedReplyMarkup, parseVersionedCallback } from './ui.js';
-import { executeGithubRequest, executeGithubToolCalls, extractGithubToolCalls, formatRepositoryList, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, GITHUB_TOOLS, isRepositoryListRequest, listAuthenticatedUserRepositories, sanitizeAssistantText, toLegacyToolMessages } from './github.js';
+import { executeGithubToolCalls, extractGithubToolCalls, formatRepositoryList, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, GITHUB_TOOLS, isRepositoryListRequest, listAuthenticatedUserRepositories, sanitizeAssistantText, toLegacyToolMessages } from './github.js';
 
 const MENU = { inline_keyboard: [
   [{ text: '🆕 Новый диалог', callback_data: 'new' }, { text: '🗂 Мои диалоги', callback_data: 'history:0' }],
