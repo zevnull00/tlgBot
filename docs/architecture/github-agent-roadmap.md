@@ -41,8 +41,21 @@ A persistent repository index is a separate capability, not just an in-memory ca
 5. Persist task plan, conversation snapshot, completed tool-call IDs/results, and progress transitions
    so a queue retry resumes at the last successful checkpoint rather than repeating mutations.
 
-D1 can hold compact metadata and task state; R2 is a better candidate for large immutable file blobs or
-repository archives. Benchmark against actual repo sizes and storage use before adding a large index.
+Initial durable source cache is now implemented in D1:
+- `github_read_files` resolves a branch to its immutable commit SHA when D1 is available.
+- Small raw source files are cached by repository + commit SHA + path, so a later task can reuse the same
+  bytes without downloading them again. A branch moving to a new commit naturally produces a cache miss.
+- Cache entries are pruned after 14 days; files larger than 80 KB are kept only in the task-local cache.
+- Batch reads return the resolved commit SHA so later operations can pin the same repository snapshot.
+
+Still to implement:
+- Persist the repository tree/path index and refresh it incrementally from GitHub compare data.
+- Use R2 for large immutable file blobs or repository archives if real repository sizes justify it.
+- Persist task plans and completed tool-call checkpoints so queue retries resume safely.
+
+D1 can hold compact metadata and small source files; R2 remains the better candidate for large immutable
+file blobs or repository archives. Benchmark against actual repo sizes and storage use before adding a
+large index.
 
 ## Phase 3 — isolated checkout and command execution
 

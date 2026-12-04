@@ -493,7 +493,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
           const responseData = fileCache.get(cacheUrl.toString());
           if (responseData && typeof responseData.raw === 'string') {
             rawContent = responseData.raw;
-            if (rawContent.length <= 120000) pendingWrites.push({ path, content: rawContent });
+            if (new TextEncoder().encode(rawContent).byteLength <= 80000) pendingWrites.push({ path, content: rawContent });
           }
         }
         results[index] = {
@@ -532,7 +532,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
     remaining = 0;
     return { ...file, content: clipped, truncated: true, batch_truncated: true };
   });
-  return JSON.stringify({ repository, ref: requestedRef, commit_sha: commitSha, files });
+  return JSON.stringify({ repository, ref: requestedRef, commit_sha: /^[0-9a-f]{40}$/i.test(commitSha) ? commitSha : null, files });
 }
 
 export async function executeGithubCommitFiles(token, args) {
