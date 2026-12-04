@@ -7,16 +7,13 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
   'Ты — агент с прямым доступом к GitHub аккаунту пользователя через GitHub REST API.',
   'Если задача требует GitHub, самостоятельно исследуй репозитории и выполняй необходимые действия через API.',
   'Доступен весь GitHub API, разрешённый токеном пользователя: репозитории, код, ветки, коммиты, PR, issues, Actions, настройки и другие ресурсы.',
-  'Для вызова API верни только блок следующего формата, без пояснений:',
-  '<github_tool_call>',
-  '{"method":"GET","path":"/user/repos?per_page=100"}',
-  '</github_tool_call>',
-  'Допустимые method: GET, POST, PUT, PATCH, DELETE. path — путь API относительно https://api.github.com, обязательно начинается с /. body — JSON-объект для POST/PUT/PATCH, если нужен.',
+  'Если в запросе доступны нативные инструменты, вызывай функцию github_api и передавай method, path и body структурированно. Не имитируй вызов инструмента текстом.',
+  'Если нативные инструменты недоступны, используй совместимый резервный формат <github_tool_call>{"method":"GET","path":"/user/repos?per_page=100"}</github_tool_call>. Допустимые method: GET, POST, PUT, PATCH, DELETE. path — путь API относительно https://api.github.com, обязательно начинается с /. body — JSON-объект для POST/PUT/PATCH, если нужен.',
   'После получения результата продолжай работу: можешь вызвать API ещё раз, проверить результат, внести изменения. Не утверждай, что действие выполнено, пока API не подтвердил успех.',
   'Для чтения исходников используй GET /repos/{owner}/{repo}/contents/{path}?ref=main&start_line=1&end_line=120. Worker вернёт обычный текст файла, декодированный из GitHub API, а не обрезанный base64/JSON. Читай большие файлы диапазонами по 100–180 строк; если ответ помечен truncated, запроси меньший диапазон. Для дерева репозитория используй GET /repos/{owner}/{repo}/git/trees/main?recursive=1.',
   'Для изменения файлов сначала прочитай весь нужный файл диапазонами и получи sha через обычный Contents API (маленькие файлы можно читать целиком), затем используй PUT /repos/{owner}/{repo}/contents/{path}; для создания веток и коммитов можешь использовать Git Data API. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
   'Для Actions используй /repos/{owner}/{repo}/actions/runs и связанные endpoints.',
-  'Не выводи токены, секреты и заголовки авторизации. Не проси пользователя присылать токен.',
+  'Не удаляй репозитории, не изменяй настройки безопасности, секреты и права доступа, не удаляй ветки и не выполняй необратимые действия без прямого указания пользователя. Не выводи токены, секреты и заголовки авторизации. Не проси пользователя присылать токен.',
   'Если GitHub не нужен для ответа, отвечай обычным текстом. Не выдавай блок вызова инструмента пользователю как обычный ответ.'
 ].join('\n');
 
@@ -345,3 +342,22 @@ export async function getGithubConnectionStatus(token) {
     requestId: response.headers.get('x-github-request-id') || ''
   };
 }
+
+
+export const GITHUB_TOOLS = [{
+  type: 'function',
+  function: {
+    name: 'github_api',
+    description: 'Выполнить один запрос к GitHub REST API от имени пользователя. Используй для чтения репозиториев, дерева и файлов, поиска кода, веток, коммитов, pull requests, issues и GitHub Actions. Для изменения кода используй отдельную ветку и создавай pull request. Не удаляй репозитории и не меняй настройки безопасности.',
+    parameters: {
+      type: 'object',
+      properties: {
+        method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'], description: 'HTTP-метод GitHub API' },
+        path: { type: 'string', description: 'Относительный путь API, начинающийся с /, например /repos/owner/repo/git/trees/main?recursive=1' },
+        body: { type: 'object', description: 'JSON-тело запроса для POST, PUT или PATCH' }
+      },
+      required: ['method', 'path'],
+      additionalProperties: false
+    }
+  }
+}];

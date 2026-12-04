@@ -104,7 +104,9 @@ export async function createCompletion(apiKey, {
   messages,
   maxTokens = 2500,
   temperature = 0.6,
-  timeoutMs = 60000
+  timeoutMs = 60000,
+  tools = undefined,
+  toolChoice = 'auto'
 }) {
   let lastData = null;
   const startedAt = Date.now();
@@ -130,13 +132,18 @@ export async function createCompletion(apiKey, {
         max_tokens: Math.min(4000, attempt === 0 ? maxTokens : Math.max(maxTokens, 2200)),
         temperature: attempt === 0 ? temperature : Math.min(temperature, 0.2),
         stream: false,
+        ...(Array.isArray(tools) && tools.length ? { tools, tool_choice: toolChoice } : {}),
       }),
     }, Math.max(1000, timeoutMs - (Date.now() - startedAt)));
 
     const answer = extractAssistantText(lastData);
-    if (answer) {
+    const message = lastData?.choices?.[0]?.message || {};
+    const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+    if (answer || toolCalls.length) {
       return {
         answer,
+        message,
+        toolCalls,
         usage: {
           promptTokens: Number(lastData?.usage?.prompt_tokens || 0),
           completionTokens: Number(lastData?.usage?.completion_tokens || 0),

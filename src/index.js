@@ -3,7 +3,7 @@ import { createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { estimateCostRub, formatModelPrice, formatRub } from './pricing.js';
 import { versionedReplyMarkup, parseVersionedCallback } from './ui.js';
-import { executeGithubRequest, extractGithubToolCalls, formatRepositoryList, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, isRepositoryListRequest, listAuthenticatedUserRepositories, sanitizeAssistantText } from './github.js';
+import { executeGithubRequest, extractGithubToolCalls, formatRepositoryList, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, GITHUB_TOOLS, isRepositoryListRequest, listAuthenticatedUserRepositories, sanitizeAssistantText } from './github.js';
 
 const MENU = { inline_keyboard: [
   [{ text: '🆕 Новый диалог', callback_data: 'new' }, { text: '🗂 Мои диалоги', callback_data: 'history:0' }],
@@ -176,7 +176,7 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error('Агент превысил лимит выполнения в 6 минут. Раздели задачу на короткие шаги.');
     return withProgressHeartbeat(() => createCompletion(env.REGCLOUD_API_KEY, {
-      model, messages, maxTokens, timeoutMs: Math.min(60000, remaining)
+      model, messages, maxTokens, timeoutMs: Math.min(60000, remaining), tools: GITHUB_TOOLS
     }), onProgress, label);
   };
   for (let turn = 0; turn < maxTurns; turn += 1) {
@@ -184,7 +184,40 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
     const result = await complete(1800, 'Модель REG.RU формирует следующий шаг');
     promptTokens += result.usage.promptTokens;
     completionTokens += result.usage.completionTokens;
+    const structuredCalls = Array.isArray(result.toolCalls) ? result.toolCalls : [];
     const parsed = extractGithubToolCalls(result.answer);
+    if (structuredCalls.length) {
+      messages.push({
+        role: 'assistant',
+        content: result.message?.content ?? null,
+        tool_calls: structuredCalls
+      });
+      if (mustFinalize || toolCalls >= maxToolCalls) {
+        messages.push({ role: 'user', content: 'Достигнут лимит GitHub-инструментов. Подведи итог обычным текстом. Не вызывай новые инструменты.' });
+        mustFinalize = true;
+        continue;
+      }
+      for (const call of structuredCalls) {
+        if (toolCalls >= maxToolCalls) { mustFinalize = true; break; }
+        toolCalls += 1;
+        await onProgress('🐙 GitHub: ' + String(call?.function?.name || 'выполняю запрос') + '…');
+        let output;
+        try {
+          const args = JSON.parse(call?.function?.arguments || '{}');
+          output = await withProgressHeartbeat(() => executeGithubRequest(env.GITHUB_TOKEN, args), onProgress, 'GitHub выполняет операцию');
+        } catch (error) {
+          output = JSON.stringify({ error: String(error?.message || error).slice(0, 1200) });
+        }
+        messages.push({
+          role: 'tool',
+          tool_call_id: String(call.id || ('github-' + toolCalls)),
+          name: String(call?.function?.name || 'github_api'),
+          content: String(output).slice(0, 12000)
+        });
+      }
+      if (mustFinalize) messages.push({ role: 'user', content: 'Не вызывай больше GitHub API. Дай итоговый ответ обычным текстом.' });
+      continue;
+    }
     if (parsed.calls.length) {
       messages.push({ role: 'assistant', content: result.answer });
       if (mustFinalize || toolCalls >= maxToolCalls) {
