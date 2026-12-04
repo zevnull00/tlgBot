@@ -59,6 +59,12 @@ async function activeChat(env, user) {
     .bind(user.telegram_user_id).first();
 }
 async function sendMenu(env, chat, user) {
+  // /start and /menu must recover the UI even if Telegram chat history was cleared
+  // and the previously stored interface message no longer exists.
+  await env.DB.prepare('UPDATE users SET ui_message_id = NULL, ui_chat_id = NULL WHERE telegram_user_id = ?')
+    .bind(user.telegram_user_id).run();
+  user.ui_message_id = null;
+  user.ui_chat_id = null;
   return presentUi(env, chat, user, 'Привет! Я REG.AI — бот для работы с моделями REG.RU AI.\n\nТекущая модель: ' +
     (user.selected_model || 'не выбрана') + '\n\nНапиши сообщение, чтобы начать диалог. Настройки — в меню ниже.',
     { reply_markup: MENU });
