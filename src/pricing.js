@@ -51,7 +51,7 @@ const CATALOG = [
 ];
 
 function normalize(value) {
-  return String(value || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9+]+/g, ' ').trim().replace(/\\s+/g, ' ');
+  return String(value || '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9+]+/g, ' ').trim().replace(/\s+/g, ' ');
 }
 
 export function getModelPrice(model) {
