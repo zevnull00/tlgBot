@@ -57,24 +57,35 @@ export function markdownToTelegramHtml(markdown) {
   text = text.replace(/\x60([^\x60\n]+)\x60/g,
     (_match, code) => protect('<code>' + escapeHtml(code) + '</code>'));
 
-  // Telegram HTML has no table element. Convert Markdown tables into
-  // compact, mobile-friendly labeled rows before applying inline formatting.
-  text = text.replace(/(?:^|\n)([ \t]*\|[^\n]*\|[ \t]*\n)([ \t]*\|[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*\n)((?:[ \t]*\|[^\n]*\|?[ \t]*(?:\n|$))+)/g,
-    (match, headerLine, _separatorLine, bodyLines) => {
-      const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
-      const headers = cells(headerLine);
-      const rows = bodyLines.trimEnd().split('\n').filter(line => line.includes('|')).map(cells);
-      if (headers.length < 2 || !rows.length) return match;
-      const rendered = rows.map(row => {
-        const label = row[0] || 'Строка';
-        const details = headers.slice(1).map((header, index) => {
-          const value = row[index + 1] || '—';
-          return '• **' + header + ':** ' + value;
-        }).join('\n');
-        return '**' + label + '**' + (details ? '\n' + details : '');
-      });
-      return '\n' + rendered.join('\n\n') + '\n';
-    });
+  // Telegram has no native table layout. Render Markdown tables as compact
+  // labeled rows so they remain readable on narrow mobile screens.
+  const lines = text.split('\\n');
+  const isTableRow = line => /^\\s*\\|.*\\|\\s*$/.test(line);
+  const isTableSeparator = line => /^\\s*\\|?\\s*:?-{3,}:?\\s*(?:\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$/.test(line);
+  const parseCells = line => line.trim().replace(/^\\|/, '').replace(/\\|$/, '').split('|').map(cell => cell.trim());
+  const formattedLines = [];
+  for (let i = 0; i < lines.length;) {
+    if (i + 1 < lines.length && isTableRow(lines[i]) && isTableSeparator(lines[i + 1])) {
+      const headers = parseCells(lines[i]);
+      const rows = [];
+      i += 2;
+      while (i < lines.length && isTableRow(lines[i])) rows.push(parseCells(lines[i++]));
+      if (headers.length > 1 && rows.length) {
+        for (const row of rows) {
+          formattedLines.push('**' + (row[0] || 'Строка') + '**');
+          for (let column = 1; column < headers.length; column += 1) {
+            formattedLines.push('• **' + headers[column] + ':** ' + (row[column] || '—'));
+          }
+          formattedLines.push('');
+        }
+      } else {
+        formattedLines.push(lines[i - rows.length - 2], lines[i - rows.length - 1], ...rows.map(row => row.join(' | ')));
+      }
+    } else {
+      formattedLines.push(lines[i++]);
+    }
+  }
+  text = formattedLines.join('\\n');
 
   // Only allow ordinary web and mail links in Markdown link syntax.
   text = text.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (match, label, href) => {
