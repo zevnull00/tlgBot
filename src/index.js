@@ -2,6 +2,7 @@ import { answerCallback, deleteMessage, downloadTelegramFile, editText, editRepl
 import { createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { estimateCostRub, formatModelPrice, formatRub } from './pricing.js';
+import { versionedReplyMarkup, parseVersionedCallback } from './ui.js';
 import { executeGithubRequest, extractGithubToolCalls, formatRepositoryList, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, isRepositoryListRequest, listAuthenticatedUserRepositories, sanitizeAssistantText } from './github.js';
 
 const MENU = { inline_keyboard: [
@@ -32,26 +33,11 @@ async function createChat(env, user) {
   user.active_conversation_id = id;
   return id;
 }
-function versionMarkup(markup, revision) {
-  const source = markup && typeof markup === 'object' ? markup : {};
-  const rows = Array.isArray(source.inline_keyboard) ? source.inline_keyboard : [];
-  return { ...source, inline_keyboard: rows.map(row => (Array.isArray(row) ? row : []).map(button => {
-    if (!button || typeof button.callback_data !== 'string') return button;
-    const callback_data = 'u:' + revision + ':' + button.callback_data;
-    if (new TextEncoder().encode(callback_data).length > 64) throw new Error('Telegram callback_data exceeds 64 bytes.');
-    return { ...button, callback_data };
-  })) };
-}
-function parseUiCallback(value) {
-  const match = String(value || '').match(/^u:(\d+):([\s\S]+)$/);
-  if (!match) return null;
-  const revision = Number(match[1]);
-  return Number.isSafeInteger(revision) ? { revision, data: match[2] } : null;
-}
+
 async function presentUi(env, chat, user, text, extra = {}) {
   const revision = Number(user.ui_revision || 0) + 1;
   const previousId = user.ui_message_id && String(user.ui_chat_id || '') === String(chat) ? Number(user.ui_message_id) : null;
-  const options = { ...extra, reply_markup: versionMarkup(extra.reply_markup || { inline_keyboard: [] }, revision) };
+  const options = { ...extra, reply_markup: versionedReplyMarkup(extra.reply_markup || { inline_keyboard: [] }, revision) };
   await env.DB.prepare('UPDATE users SET ui_revision = ? WHERE telegram_user_id = ?').bind(revision, user.telegram_user_id).run();
   user.ui_revision = revision;
   const result = await replaceUiMessage(env.TELEGRAM_BOT_TOKEN, chat, previousId, text, options);
@@ -240,7 +226,7 @@ async function handleCallback(env, cb) {
   const chat = cb.message?.chat?.id, id = cb.from?.id;
   if (!chat || !id) { await answerCallback(env.TELEGRAM_BOT_TOKEN, cb.id, 'Не удалось определить чат'); return; }
   if (!allowed(env, id)) { await answerCallback(env.TELEGRAM_BOT_TOKEN, cb.id, 'Нет доступа'); return; }
-  const user = await getUser(env, id), parsed = parseUiCallback(cb.data);
+  const user = await getUser(env, id), parsed = parseVersionedCallback(cb.data);
   const current = parsed && parsed.revision === Number(user.ui_revision || 0)
     && String(cb.message?.message_id || '') === String(user.ui_message_id || '')
     && String(chat) === String(user.ui_chat_id || '');
