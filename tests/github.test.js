@@ -346,7 +346,7 @@ test('reads multiple repository files in one bounded parallel tool call', async 
         repository: 'owner/repo', ref: 'main', paths: ['README.md', 'src/index.js', 'src/github.js']
       }) }
     }]);
-    assert.equal(requested.length, 3);
+    assert.equal(requested.length, 3, JSON.stringify({ requested, files: JSON.parse(results[0].content).files }));
     const payload = JSON.parse(results[0].content);
     assert.deepEqual(payload.files.map(file => file.path), ['README.md', 'src/index.js', 'src/github.js']);
     assert.ok(payload.files.every(file => file.content.includes('content for')));
