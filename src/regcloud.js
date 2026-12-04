@@ -60,25 +60,26 @@ export async function getModels(apiKey) {
 }
 
 function extractAssistantText(data) {
-  const choice = data?.choices?.[0];
-  const message = choice?.message;
+  const choice = data?.choices?.[0], message = choice?.message;
   const content = message?.content ?? choice?.text ?? data?.output_text ?? '';
-  let answer = '';
-
-  if (typeof content === 'string') {
-    answer = content.trim();
-  } else if (Array.isArray(content)) {
-    answer = content.map((part) => {
-      if (typeof part === 'string') return part;
-      if (typeof part?.text === 'string') return part.text;
-      if (typeof part?.content === 'string') return part.content;
-      return '';
-    }).filter(Boolean).join('\n').trim();
-  } else if (typeof content?.text === 'string') {
-    answer = content.text.trim();
+  const parts = [];
+  if (typeof content === 'string' && content.trim()) parts.push(content.trim());
+  else if (Array.isArray(content)) {
+    const value = content.map(part => typeof part === 'string' ? part : (part?.text ?? part?.content ?? ''))
+      .filter(Boolean).join('\n').trim();
+    if (value) parts.push(value);
+  } else if (typeof content?.text === 'string' && content.text.trim()) parts.push(content.text.trim());
+  for (const call of (Array.isArray(message?.tool_calls) ? message.tool_calls : [])) {
+    const args = call?.function?.arguments ?? call?.arguments ?? '';
+    const payload = typeof args === 'string' ? args.trim() : JSON.stringify(args);
+    if (payload) parts.push('<github_tool_call>\\n' + payload + '\\n</github_tool_call>');
   }
-
-  if (answer) return answer;
+  if (message?.function_call?.arguments) {
+    const args = message.function_call.arguments;
+    const payload = typeof args === 'string' ? args.trim() : JSON.stringify(args);
+    if (payload) parts.push('<github_tool_call>\\n' + payload + '\\n</github_tool_call>');
+  }
+  if (parts.length) return parts.join('\n').trim();
   if (typeof message?.refusal === 'string' && message.refusal.trim()) return message.refusal.trim();
   return '';
 }

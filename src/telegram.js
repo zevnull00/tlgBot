@@ -187,3 +187,32 @@ export async function downloadTelegramFile(token, fileId, maxBytes) {
   }
   return { bytes: new Uint8Array(buffer), file };
 }
+
+
+export async function editReplyMarkup(token, chatId, messageId, replyMarkup = { inline_keyboard: [] }) {
+  return telegramCall(token, 'editMessageReplyMarkup', {
+    chat_id: chatId, message_id: messageId, reply_markup: replyMarkup
+  });
+}
+
+export async function replaceUiMessage(token, chatId, previousMessageId, text, extra = {}) {
+  const previousId = previousMessageId ? Number(previousMessageId) : null;
+  if (previousId) {
+    try {
+      const edited = await editText(token, chatId, previousId, text, extra);
+      return { message: edited, messageId: edited?.message_id || previousId, replaced: false };
+    } catch (error) {
+      const detail = String(error?.message || error);
+      if (/message is not modified/i.test(detail)) return {
+        message: { message_id: previousId }, messageId: previousId, replaced: false, unchanged: true
+      };
+      if (!/message to edit not found|message can(?:not|'t) be edited|message identifier is not specified/i.test(detail)) throw error;
+    }
+  }
+  const sent = await sendText(token, chatId, text, extra);
+  if (previousId) {
+    try { await deleteMessage(token, chatId, previousId); }
+    catch { await editReplyMarkup(token, chatId, previousId, { inline_keyboard: [] }).catch(() => {}); }
+  }
+  return { message: sent, messageId: sent?.message_id || null, replaced: true };
+}

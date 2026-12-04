@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeGithubRequest, formatRepositoryList, getGithubConnectionStatus, isRepositoryListRequest, listAuthenticatedUserRepositories, parseGithubToolCall } from '../src/github.js';
+import { executeGithubRequest, extractGithubToolCalls, sanitizeAssistantText, formatRepositoryList, getGithubConnectionStatus, isRepositoryListRequest, listAuthenticatedUserRepositories, parseGithubToolCall } from '../src/github.js';
 
 test('parses a GitHub tool call block', () => {
   const call = parseGithubToolCall('<github_tool_call>\n{"method":"GET","path":"/user/repos"}\n</github_tool_call>');
@@ -208,4 +208,21 @@ test('large GitHub API responses remain valid JSON when shortened', async () => 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test('extracts multiple GitHub tool calls and marks malformed blocks unsafe', () => {
+  const result = extractGithubToolCalls([
+    '<|start|>assistant<|channel|>commentary<|message|>Working',
+    '<github_tool_call>{"method":"GET","path":"/user"}</github_tool_call>',
+    '\\\\<github_tool_call>',
+    '{"method":"GET","path":"/user/repos"}',
+    '\\\\</github_tool_call}',
+    '<|call|>'
+  ].join('\n'));
+  assert.equal(result.calls.length, 2);
+  assert.deepEqual(result.calls.map(x => x.path), ['/user', '/user/repos']);
+  assert.equal(extractGithubToolCalls('<github_tool_call>{bad}</github_tool_call>').malformedCount, 1);
+  assert.equal(sanitizeAssistantText('<github_tool_call>{}</github_tool_call>'), null);
+  assert.equal(sanitizeAssistantText('<|start|>assistant<|channel|>final<|message|>Done<|end|>'), 'Done');
 });
