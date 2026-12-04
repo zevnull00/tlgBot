@@ -61,7 +61,7 @@ export async function executeGithubRequest(token, input) {
     headers: {
       authorization: 'Bearer ' + normalizedToken,
       'user-agent': GITHUB_USER_AGENT,
-      accept: isContentsFile ? 'application/vnd.github.raw' : 'application/vnd.github+json',
+      accept: isContentsFile ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       'content-type': 'application/json'
     },
