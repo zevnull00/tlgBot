@@ -14,7 +14,7 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
   'Допустимые method: GET, POST, PUT, PATCH, DELETE. path — путь API относительно https://api.github.com, обязательно начинается с /. body — JSON-объект для POST/PUT/PATCH, если нужен.',
   'После получения результата продолжай работу: можешь вызвать API ещё раз, проверить результат, внести изменения. Не утверждай, что действие выполнено, пока API не подтвердил успех.',
   'Для чтения исходников используй GET /repos/{owner}/{repo}/contents/{path}?ref=main&start_line=1&end_line=120. Worker вернёт обычный текст файла, декодированный из GitHub API, а не обрезанный base64/JSON. Читай большие файлы диапазонами по 100–180 строк; если ответ помечен truncated, запроси меньший диапазон. Для дерева репозитория используй GET /repos/{owner}/{repo}/git/trees/main?recursive=1.',
-  'Для изменения файлов сначала прочитай весь нужный файл диапазонами и получи sha через обычный Contents API (маленькие файлы можно читать целиком), затем используй PUT /repos/{owner}/{repo}/contents/{path}; для создания веток и коммитов можешь использовать Git Data API. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...'
+  'Для изменения файлов сначала прочитай весь нужный файл диапазонами и получи sha через обычный Contents API (маленькие файлы можно читать целиком), затем используй PUT /repos/{owner}/{repo}/contents/{path}; для создания веток и коммитов можешь использовать Git Data API. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
   'Для Actions используй /repos/{owner}/{repo}/actions/runs и связанные endpoints.',
   'Не выводи токены, секреты и заголовки авторизации. Не проси пользователя присылать токен.',
   'Если GitHub не нужен для ответа, отвечай обычным текстом. Не выдавай блок вызова инструмента пользователю как обычный ответ.'
@@ -83,7 +83,7 @@ export async function executeGithubRequest(token, input) {
 
   const contentType = response.headers.get('content-type') || '';
   if (isContentsFile && !contentType.includes('json')) {
-    const allLines = raw.split(/\\r?\\n/);
+    const allLines = raw.split(/\r?\n/);
     const startLine = Math.max(1, Number.isFinite(requestedStart) ? Math.floor(requestedStart) : 1);
     const endLine = Math.max(startLine, Math.min(
       Number.isFinite(requestedEnd) ? Math.floor(requestedEnd) : startLine + MAX_FILE_CHUNK_LINES - 1,
@@ -94,7 +94,7 @@ export async function executeGithubRequest(token, input) {
     let content = '';
     let included = 0;
     for (const line of selected) {
-      const addition = (included ? '\\n' : '') + line;
+      const addition = (included ? '\n' : '') + line;
       if (content.length + addition.length > MAX_FILE_CHUNK_CHARS) break;
       content += addition;
       included += 1;
@@ -109,6 +109,7 @@ export async function executeGithubRequest(token, input) {
         total_lines: allLines.length,
         content,
         truncated: actualEnd < endLine,
+        has_more: actualEnd < allLines.length,
         next_start_line: actualEnd < allLines.length ? actualEnd + 1 : null
       }
     });
