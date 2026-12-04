@@ -1,11 +1,12 @@
 import { answerCallback, downloadTelegramFile, sendText, sendTyping } from './telegram.js';
 import { createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
+import { executeGithubRequest, GITHUB_AGENT_INSTRUCTIONS, parseGithubToolCall } from './github.js';
 
 const MENU = { inline_keyboard: [
-  [{ text: '🤖 Выбрать модель', callback_data: 'models:0' }, { text: '💳 Баланс / расходы', callback_data: 'usage' }],
-  [{ text: '🆕 Новый диалог', callback_data: 'new' }, { text: '🗂 История', callback_data: 'history:0' }],
-  [{ text: '📎 Файлы', callback_data: 'filehelp' }]
+  [{ text: '🆕 Новый диалог', callback_data: 'new' }, { text: '🗂 Мои диалоги', callback_data: 'history:0' }],
+  [{ text: '🤖 Модель', callback_data: 'models:0' }, { text: '📊 Статистика', callback_data: 'usage' }],
+  [{ text: '📎 Файлы', callback_data: 'filehelp' }, { text: '⚙️ Настройки', callback_data: 'settings' }]
 ] };
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const userId = id => String(id);
@@ -65,21 +66,99 @@ async function showUsage(env, chat, user) {
   ] } });
 }
 async function showHistory(env, chat, user, page = 0) {
-  const size = 8, offset = Math.max(0, Number(page) || 0) * size;
+  const size = 7, currentPage = Math.max(0, Number(page) || 0), offset = currentPage * size;
   const result = await env.DB.prepare('SELECT id, title FROM conversations WHERE telegram_user_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?')
     .bind(user.telegram_user_id, size + 1, offset).all();
-  const rows = (result.results || []).slice(0, size).map(c => [{ text: (c.id === user.active_conversation_id ? '✅ ' : '') + String(c.title || 'Диалог').slice(0, 45), callback_data: 'open:' + c.id }]);
-  if ((result.results || []).length > size) rows.push([{ text: 'Следующие ➡️', callback_data: 'history:' + (Number(page) + 1) }]);
-  if (page > 0) rows.push([{ text: '⬅️ Назад', callback_data: 'history:' + (Number(page) - 1) }]);
-  rows.push([{ text: '↩️ Меню', callback_data: 'menu' }]);
-  await sendText(env.TELEGRAM_BOT_TOKEN, chat, rows.length > 1 ? 'Твои диалоги — выбери, чтобы продолжить:' : 'Пока нет сохранённых диалогов.', { reply_markup: { inline_keyboard: rows } });
+  const conversations = (result.results || []).slice(0, size);
+  const rows = conversations.map(c => [
+    { text: (c.id === user.active_conversation_id ? '🟢 ' : '💬 ') + String(c.title || 'Диалог').slice(0, 38), callback_data: 'open:' + c.id },
+    { text: '🗑', callback_data: 'delete:' + c.id }
+  ]);
+  const nav = [];
+  if (currentPage > 0) nav.push({ text: '⬅️ Назад', callback_data: 'history:' + (currentPage - 1) });
+  if ((result.results || []).length > size) nav.push({ text: 'Дальше ➡️', callback_data: 'history:' + (currentPage + 1) });
+  if (nav.length) rows.push(nav);
+  rows.push([{ text: '🆕 Новый диалог', callback_data: 'new' }, { text: '↩️ Меню', callback_data: 'menu' }]);
+  const heading = conversations.length
+    ? '🗂 Твои диалоги\nНажми на название, чтобы открыть. 🗑 — удалить.'
+    : '🗂 Сохранённых диалогов пока нет.';
+  await sendText(env.TELEGRAM_BOT_TOKEN, chat, heading, { reply_markup: { inline_keyboard: rows } });
 }
+async function confirmDeleteConversation(env, chat, user, conversationId) {
+  const conversation = await env.DB.prepare('SELECT id, title FROM conversations WHERE id = ? AND telegram_user_id = ?')
+    .bind(conversationId, user.telegram_user_id).first();
+  if (!conversation) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Этот диалог уже не найден.', { reply_markup: MENU });
+  await sendText(env.TELEGRAM_BOT_TOKEN, chat,
+    'Удалить диалог «' + String(conversation.title || 'Диалог').slice(0, 120) + '»?\nПереписка будет удалена без возможности восстановления.',
+    { reply_markup: { inline_keyboard: [
+      [{ text: '🗑 Да, удалить', callback_data: 'deleteconfirm:' + conversation.id }],
+      [{ text: '↩️ Отмена', callback_data: 'history:0' }]
+    ] } });
+}
+async function deleteConversation(env, chat, user, conversationId) {
+  const existing = await env.DB.prepare('SELECT id FROM conversations WHERE id = ? AND telegram_user_id = ?')
+    .bind(conversationId, user.telegram_user_id).first();
+  if (!existing) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Диалог уже удалён или не найден.', { reply_markup: MENU });
+  const replacement = await env.DB.prepare('SELECT id FROM conversations WHERE telegram_user_id = ? AND id != ? ORDER BY updated_at DESC LIMIT 1')
+    .bind(user.telegram_user_id, conversationId).first();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM conversations WHERE id = ? AND telegram_user_id = ?').bind(conversationId, user.telegram_user_id),
+    env.DB.prepare('UPDATE users SET active_conversation_id = ? WHERE telegram_user_id = ? AND active_conversation_id = ?')
+      .bind(replacement?.id || null, user.telegram_user_id, conversationId)
+  ]);
+  await sendText(env.TELEGRAM_BOT_TOKEN, chat, '🗑 Диалог удалён.', { reply_markup: MENU });
+  const refreshed = await getUser(env, user.telegram_user_id);
+  return showHistory(env, chat, refreshed, 0);
+}
+async function showSettings(env, chat, user) {
+  await sendText(env.TELEGRAM_BOT_TOKEN, chat,
+    '⚙️ Настройки\n\nСистемная инструкция: ' + (user.system_prompt ? 'задана' : 'не задана') +
+    '\nИзменить её можно командой /prompt текст.',
+    { reply_markup: { inline_keyboard: [
+      [{ text: '📝 Посмотреть инструкцию', callback_data: 'promptshow' }],
+      [{ text: '♻️ Сбросить инструкцию', callback_data: 'promptresetask' }],
+      [{ text: '↩️ Главное меню', callback_data: 'menu' }]
+    ] } });
+}
+async function completeWithAgent(env, model, messages) {
+  let promptTokens = 0, completionTokens = 0;
+  const maxToolCalls = 8;
+  for (let step = 0; step <= maxToolCalls; step += 1) {
+    const result = await createCompletion(env.REGCLOUD_API_KEY, { model, messages, maxTokens: 3000 });
+    promptTokens += result.usage.promptTokens;
+    completionTokens += result.usage.completionTokens;
+    const call = parseGithubToolCall(result.answer);
+    if (!call) return { answer: result.answer, usage: { promptTokens, completionTokens } };
+    if (step === maxToolCalls) {
+      messages.push({ role: 'assistant', content: result.answer });
+      messages.push({ role: 'user', content: 'Достигнут лимит из 8 последовательных вызовов GitHub API. Подведи итог по уже полученным результатам, не начинай новые операции.' });
+      const final = await createCompletion(env.REGCLOUD_API_KEY, { model, messages, maxTokens: 1800 });
+      promptTokens += final.usage.promptTokens;
+      completionTokens += final.usage.completionTokens;
+      return { answer: final.answer, usage: { promptTokens, completionTokens } };
+    }
+    messages.push({ role: 'assistant', content: result.answer });
+    let toolResult;
+    try {
+      toolResult = await executeGithubRequest(env.GITHUB_TOKEN, call);
+    } catch (error) {
+      toolResult = JSON.stringify({ error: String(error?.message || error) });
+    }
+    messages.push({ role: 'user', content: '[Результат выполнения GitHub API-запроса. Проанализируй результат и продолжай задачу, если нужны следующие действия.]\n' + toolResult });
+  }
+  throw new Error('Не удалось завершить агентный цикл.');
+}
+
 async function handleCallback(env, cb) {
   const chat = cb.message && cb.message.chat && cb.message.chat.id, id = cb.from && cb.from.id;
   await answerCallback(env.TELEGRAM_BOT_TOKEN, cb.id, allowed(env, id) ? '' : 'Нет доступа');
   if (!chat || !allowed(env, id)) return;
   const user = await getUser(env, id), data = String(cb.data || '');
   if (data === 'menu') return sendMenu(env, chat, user);
+  if (data === 'settings') return showSettings(env, chat, user);
+  if (data === 'promptshow') return sendText(env.TELEGRAM_BOT_TOKEN, chat, '📝 Системная инструкция\n\n' + (user.system_prompt || '(не задана)'), { reply_markup: MENU });
+  if (data === 'promptresetask') return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Сбросить системную инструкцию?', { reply_markup: { inline_keyboard: [[{ text: '♻️ Да, сбросить', callback_data: 'promptresetconfirm' }], [{ text: '↩️ Отмена', callback_data: 'settings' }]] } });
+  if (data === 'promptresetconfirm') { await env.DB.prepare("UPDATE users SET system_prompt = '' WHERE telegram_user_id = ?").bind(user.telegram_user_id).run(); return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Системная инструкция сброшена.', { reply_markup: MENU }); }
   if (data === 'usage') return showUsage(env, chat, user);
   if (data === 'new') { await createChat(env, user); return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Создал новый диалог. Пиши сообщение.', { reply_markup: MENU }); }
   if (data === 'filehelp') return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Прикрепи документ к сообщению. Поддерживаются PDF с текстовым слоем, DOCX, TXT, Markdown, CSV, JSON и файлы исходного кода. Лимит: 10 МБ; PDF — до 80 страниц; извлечённый текст — до 30 000 символов. Сканированные PDF без OCR не распознаются.', { reply_markup: MENU });
@@ -93,6 +172,8 @@ async function handleCallback(env, cb) {
     return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Выбрана модель:\n' + model.id, { reply_markup: MENU });
   }
   if (data.startsWith('history:')) return showHistory(env, chat, user, Number(data.split(':')[1]));
+  if (data.startsWith('deleteconfirm:')) return deleteConversation(env, chat, user, data.slice('deleteconfirm:'.length));
+  if (data.startsWith('delete:')) return confirmDeleteConversation(env, chat, user, data.slice('delete:'.length));
   if (data.startsWith('open:')) {
     const idToOpen = data.slice(5);
     const c = await env.DB.prepare('SELECT * FROM conversations WHERE id = ? AND telegram_user_id = ?').bind(idToOpen, user.telegram_user_id).first();
@@ -120,10 +201,11 @@ async function replyToUser(env, user, chat, msg) {
   await env.DB.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)').bind(conversation.id, 'user', content).run();
   const result = await env.DB.prepare('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 24').bind(conversation.id).all();
   const messages = [];
+  messages.push({ role: 'system', content: GITHUB_AGENT_INSTRUCTIONS + (env.GITHUB_TOKEN ? '\nGitHub-интеграция включена.' : '\nGitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.') });
   if (user.system_prompt) messages.push({ role: 'system', content: user.system_prompt });
   for (const row of (result.results || []).reverse()) messages.push({ role: row.role, content: row.content });
   try {
-    const answer = await createCompletion(env.REGCLOUD_API_KEY, { model: conversation.model_id || user.selected_model, messages });
+    const answer = await completeWithAgent(env, conversation.model_id || user.selected_model, messages);
     await env.DB.prepare('INSERT INTO messages (conversation_id, role, content, prompt_tokens, completion_tokens) VALUES (?, ?, ?, ?, ?)')
       .bind(conversation.id, 'assistant', answer.answer, answer.usage.promptTokens, answer.usage.completionTokens).run();
     await env.DB.prepare('UPDATE users SET prompt_tokens = prompt_tokens + ?, completion_tokens = completion_tokens + ?, request_count = request_count + 1 WHERE telegram_user_id = ?')
@@ -151,6 +233,7 @@ async function handleMessage(env, msg) {
   if (cmd === 'models' || cmd === 'model') return showModels(env, chat);
   if (cmd === 'usage' || cmd === 'balance') return showUsage(env, chat, user);
   if (cmd === 'history') return showHistory(env, chat, user);
+  if (cmd === 'settings') return showSettings(env, chat, user);
   if (cmd === 'prompt') {
     const prompt = raw.replace(/^\/prompt\s*/i, '').trim();
     if (!prompt) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Задать системную инструкцию: /prompt текст\nСбросить: /resetprompt\n\nСейчас: ' + (user.system_prompt || '(не задана)'));
