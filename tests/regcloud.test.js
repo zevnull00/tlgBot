@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCompletion, getModels } from '../src/regcloud.js';
+import { extractGithubToolCalls } from '../src/github.js';
 
 test('REG.RU completion requests have a bounded timeout signal', async () => {
   const originalFetch = globalThis.fetch;
@@ -202,5 +203,28 @@ test('converts unsupported native tool history to the XML fallback transcript', 
     assert.equal(payloads[1].messages[2].role, 'user');
     assert.match(payloads[1].messages[2].content, /Результат GitHub-инструмента/);
     assert.equal(result.toolMode, 'legacy');
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+
+test('legacy provider tool_calls are serialized into parseable XML with real line breaks', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: null, tool_calls: [{
+      id: 'legacy_call',
+      type: 'function',
+      function: { name: 'github_api', arguments: '{"method":"GET","path":"/user/repos"}' }
+    }] }, finish_reason: 'tool_calls' }],
+    usage: { prompt_tokens: 2, completion_tokens: 2 }
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  try {
+    const result = await createCompletion('api-key', {
+      model: 'test-model',
+      messages: [{ role: 'user', content: 'list repos' }]
+    });
+    const parsed = extractGithubToolCalls(result.answer);
+    assert.equal(parsed.calls.length, 1);
+    assert.equal(parsed.calls[0].path, '/user/repos');
+    assert.equal(parsed.malformedCount, 0);
   } finally { globalThis.fetch = originalFetch; }
 });

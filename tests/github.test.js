@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeGithubRequest, extractGithubToolCalls, sanitizeAssistantText, formatRepositoryList, getGithubConnectionStatus, isRepositoryListRequest, listAuthenticatedUserRepositories, parseGithubToolCall } from '../src/github.js';
+import { executeGithubRequest, executeGithubToolCalls, extractGithubToolCalls, sanitizeAssistantText, formatRepositoryList, getGithubConnectionStatus, isRepositoryListRequest, listAuthenticatedUserRepositories, parseGithubToolCall } from '../src/github.js';
 
 test('parses a GitHub tool call block', () => {
   const call = parseGithubToolCall('<github_tool_call>\n{"method":"GET","path":"/user/repos"}\n</github_tool_call>');
