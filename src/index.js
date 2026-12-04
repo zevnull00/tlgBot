@@ -1,5 +1,5 @@
 import { answerCallback, deleteMessage, downloadTelegramFile, editText, editReplyMarkup, replaceUiMessage, sendText, sendTyping } from './telegram.js';
-import { createCompletion, getModels } from './regcloud.js';
+import { compactAgentMessages, createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { estimateCostRub, formatModelPrice, formatRub } from './pricing.js';
 import { versionedReplyMarkup, parseVersionedCallback } from './ui.js';
@@ -169,7 +169,10 @@ async function withProgressHeartbeat(operation, onProgress, label, intervalMs = 
 }
 
 async function completeWithAgent(env, model, messages, onProgress = async () => {}) {
-  let promptTokens = 0, completionTokens = 0;
+  let promptTokens = 0, completionTokens = 0, modelCalls = 0;
+  const MAX_AGENT_PROMPT_TOKENS = 16000;
+  const MAX_AGENT_COMPLETION_TOKENS = 1200;
+  const MAX_AGENT_MODEL_CALLS = 8;
   // Queue consumers may run for up to 15 minutes. Keep a safety margin for final
   // Telegram/D1 writes, without imposing an arbitrary per-file or per-call ceiling.
   const deadline = Date.now() + 10 * 60 * 1000;
@@ -179,10 +182,22 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
   const complete = async (maxTokens, label) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error('Агент превысил безопасный лимит выполнения в 10 минут. Попробуй продолжить задачу отдельным сообщением.');
+    const boundedMessages = compactAgentMessages(messages, { maxMessages: 8, maxChars: 24000 });
+    messages.splice(0, messages.length, ...boundedMessages);
+    const estimatedPromptTokens = Math.ceil(JSON.stringify(messages).length / 3.5);
+    if (promptTokens + estimatedPromptTokens > MAX_AGENT_PROMPT_TOKENS) {
+      throw new Error('Остановил задачу до перерасхода: достигнут лимит контекста агента (' + MAX_AGENT_PROMPT_TOKENS + ' входных токенов на задачу). Разбей запрос на более узкие шаги.');
+    }
+    if (completionTokens >= MAX_AGENT_COMPLETION_TOKENS || modelCalls >= MAX_AGENT_MODEL_CALLS) {
+      throw new Error('Остановил задачу до перерасхода: достигнут лимит генерации агента. Продолжи задачу отдельным сообщением.');
+    }
+    const boundedOutput = Math.min(maxTokens, 700, MAX_AGENT_COMPLETION_TOKENS - completionTokens);
+    modelCalls += 1;
     return withProgressHeartbeat(() => createCompletion(env.REGCLOUD_API_KEY, {
       model,
       messages,
-      maxTokens,
+      maxTokens: boundedOutput,
+      retryEmpty: false,
       timeoutMs: Math.min(60000, remaining),
       ...(nativeToolsEnabled ? { tools: GITHUB_TOOLS, toolChoice: 'auto' } : {})
     }), onProgress, label);
@@ -193,9 +208,13 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
       ? '🧠 Анализирую результаты и продолжаю работу...'
       : '🧠 Модель анализирует запрос...');
 
-    const result = await complete(1800, 'Модель REG.RU формирует следующий шаг');
+    if (modelCalls >= MAX_AGENT_MODEL_CALLS) throw new Error('Остановил задачу до перерасхода: достигнут лимит ' + MAX_AGENT_MODEL_CALLS + ' обращений к модели.');
+    const result = await complete(700, 'Модель REG.RU формирует следующий шаг');
     promptTokens += result.usage.promptTokens;
     completionTokens += result.usage.completionTokens;
+    if (promptTokens > MAX_AGENT_PROMPT_TOKENS || completionTokens > MAX_AGENT_COMPLETION_TOKENS) {
+      throw new Error('Остановил задачу: модель превысила защитный лимит токенов.');
+    }
 
     // If REG.RU rejects request-side tools or role=tool history, keep subsequent
     // turns on the legacy transcript so the working production protocol survives.
