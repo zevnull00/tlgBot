@@ -161,7 +161,7 @@ async function handleCallback(env, cb) {
     try {
       const status = await getGithubConnectionStatus(env.GITHUB_TOKEN);
       const scopes = status.scopes ? status.scopes.split(',').map(x => x.trim()).join(', ') : 'GitHub не передал список OAuth scopes';
-      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\\nАккаунт: @' + status.login + '\\nРазрешения токена: ' + scopes, { reply_markup: MENU });
+      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\nАккаунт: @' + status.login + '\nРазрешения токена: ' + scopes, { reply_markup: MENU });
     } catch (error) {
       return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 500), { reply_markup: MENU });
     }
@@ -239,7 +239,7 @@ async function handleMessage(env, msg) {
   if (!allowed(env, id)) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Нет доступа. Сначала /id, затем добавь свой ID в ALLOWED_USER_IDS в Cloudflare.');
   const user = await getUser(env, id);
   if (['start', 'menu', 'help'].includes(cmd)) return sendMenu(env, chat, user);
-  const normalizedText = raw.toLowerCase().replace(/ё/g, 'е').replace(/[.!?…]+$/g, '').replace(/\\s+/g, ' ').trim();
+  const normalizedText = raw.toLowerCase().replace(/ё/g, 'е').replace(/[.!?…]+$/g, '').replace(/\s+/g, ' ').trim();
   if (cmd === 'new' || ['новый диалог', 'начать новый диалог', 'создать новый диалог', 'начни новый диалог'].includes(normalizedText)) {
     await createChat(env, user);
     return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🆕 Новый диалог создан. Контекст предыдущего диалога не используется. Пиши сообщение.', { reply_markup: MENU });
@@ -252,7 +252,7 @@ async function handleMessage(env, msg) {
     try {
       const status = await getGithubConnectionStatus(env.GITHUB_TOKEN);
       const scopes = status.scopes ? status.scopes.split(',').map(x => x.trim()).join(', ') : 'GitHub не передал список OAuth scopes';
-      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\\nАккаунт: @' + status.login + '\\nРазрешения токена: ' + scopes, { reply_markup: MENU });
+      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\nАккаунт: @' + status.login + '\nРазрешения токена: ' + scopes, { reply_markup: MENU });
     } catch (error) {
       return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 500), { reply_markup: MENU });
     }
