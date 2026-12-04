@@ -59,7 +59,7 @@ export function markdownToTelegramHtml(markdown) {
 
   // Telegram has no native table layout. Render Markdown tables as compact
   // labeled rows so they remain readable on narrow mobile screens.
-  const lines = text.split('\\n');
+  const lines = text.split('\n');
   const parseCells = line => {
     let value = line.trim();
     if (value.startsWith('|')) value = value.slice(1);
@@ -94,7 +94,7 @@ export function markdownToTelegramHtml(markdown) {
       formattedLines.push(lines[i++]);
     }
   }
-  text = formattedLines.join('\\n');
+  text = formattedLines.join('\n');
 
   // Only allow ordinary web and mail links in Markdown link syntax.
   text = text.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (match, label, href) => {
