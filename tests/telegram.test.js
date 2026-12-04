@@ -80,3 +80,22 @@ test('sendText enables HTML parse mode and renders Markdown before sending', asy
     globalThis.fetch = originalFetch;
   }
 });
+
+
+test('Telegram API requests have a bounded timeout', async () => {
+  const originalFetch = globalThis.fetch;
+  let requestOptions;
+  globalThis.fetch = async (_url, options) => {
+    requestOptions = options;
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), {
+      status: 200, headers: { 'content-type': 'application/json' }
+    });
+  };
+  try {
+    await sendText('bot-token', 123, 'hello');
+    assert.ok(requestOptions.signal instanceof AbortSignal);
+    assert.equal(requestOptions.signal.aborted, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
