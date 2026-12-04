@@ -1,7 +1,7 @@
 const API_BASE = 'https://api.github.com';
-const MAX_RESPONSE_CHARS = 14000;
-const MAX_FILE_CHUNK_CHARS = 9000;
-const MAX_FILE_CHUNK_LINES = 180;
+const MAX_RESPONSE_CHARS = 10000;
+const MAX_FILE_CHUNK_CHARS = 7000;
+const MAX_FILE_CHUNK_LINES = 160;
 
 export const GITHUB_AGENT_INSTRUCTIONS = [
   'Ты — агент с прямым доступом к GitHub аккаунту пользователя через GitHub REST API.',
@@ -13,7 +13,7 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
   '</github_tool_call>',
   'Допустимые method: GET, POST, PUT, PATCH, DELETE. path — путь API относительно https://api.github.com, обязательно начинается с /. body — JSON-объект для POST/PUT/PATCH, если нужен.',
   'После получения результата продолжай работу: можешь вызвать API ещё раз, проверить результат, внести изменения. Не утверждай, что действие выполнено, пока API не подтвердил успех.',
-  'Для чтения исходников используй GET /repos/{owner}/{repo}/contents/{path}?ref=main&start_line=1&end_line=120. Worker вернёт обычный текст файла, декодированный из GitHub API, а не обрезанный base64/JSON. Читай большие файлы диапазонами по 100–180 строк; если ответ помечен truncated, запроси меньший диапазон. Для дерева репозитория используй GET /repos/{owner}/{repo}/git/trees/main?recursive=1.',
+  'Для быстрого первичного аудита сначала один раз запроси GET /repos/{owner}/{repo}/git/trees/{branch}?recursive=1 и изучи имена/размеры файлов. Затем читай только релевантные файлы: README, package/config, entrypoint и связанные модули. Не вычитывай весь репозиторий подряд. Для исходников используй GET /repos/{owner}/{repo}/contents/{path}?ref={branch}&start_line=1&end_line=160. Worker кэширует полный файл в рамках одной задачи, поэтому повторные диапазоны не скачивают его заново. Не перечитывай уже полученные диапазоны. Сначала читай по 160 строк, при необходимости следующие диапазоны. Не запрашивай повторно один и тот же файл целиком.',
   'Для изменения файлов сначала прочитай весь нужный файл диапазонами и получи sha через обычный Contents API (маленькие файлы можно читать целиком), затем используй PUT /repos/{owner}/{repo}/contents/{path}; для создания веток и коммитов можешь использовать Git Data API. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
   'Для Actions используй /repos/{owner}/{repo}/actions/runs и связанные endpoints.',
   'Не выводи токены, секреты и заголовки авторизации. Не проси пользователя присылать токен.',
@@ -62,7 +62,7 @@ export function sanitizeAssistantText(content) {
 
 const GITHUB_USER_AGENT = 'REG.AI-Telegram-Bot/1.0';
 
-export async function executeGithubRequest(token, input) {
+export async function executeGithubRequest(token, input, fileCache = new Map()) {
   const normalizedToken = String(token || '').trim();
   if (!normalizedToken) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
   const method = String(input?.method || 'GET').toUpperCase();
@@ -99,18 +99,27 @@ export async function executeGithubRequest(token, input) {
   if (['POST', 'PUT', 'PATCH'].includes(method) && input.body !== undefined && input.body !== null) {
     options.body = JSON.stringify(input.body);
   }
-  const response = await fetch(url.toString(), options);
-  const raw = await response.text();
-  if (!response.ok) {
-    let errorPayload = raw;
-    try { errorPayload = raw ? JSON.parse(raw) : null; } catch {}
-    const detail = errorPayload && typeof errorPayload === 'object'
-      ? errorPayload.message || JSON.stringify(errorPayload)
-      : String(errorPayload || response.statusText);
-    throw new Error('GitHub API HTTP ' + response.status + ': ' + String(detail).slice(0, 1200));
+  const cacheKey = isContentsFile ? url.toString() : null;
+  let raw;
+  let responseStatus = 200;
+  let contentType = '';
+  if (isContentsFile && fileCache.has(cacheKey)) {
+    raw = fileCache.get(cacheKey);
+  } else {
+    const response = await fetch(url.toString(), options);
+    raw = await response.text();
+    responseStatus = response.status;
+    contentType = response.headers.get('content-type') || '';
+    if (!response.ok) {
+      let errorPayload = raw;
+      try { errorPayload = raw ? JSON.parse(raw) : null; } catch {}
+      const detail = errorPayload && typeof errorPayload === 'object'
+        ? errorPayload.message || JSON.stringify(errorPayload)
+        : String(errorPayload || response.statusText);
+      throw new Error('GitHub API HTTP ' + response.status + ': ' + String(detail).slice(0, 1200));
+    }
+    if (isContentsFile && !contentType.includes('json')) fileCache.set(cacheKey, raw);
   }
-
-  const contentType = response.headers.get('content-type') || '';
   if (isContentsFile && !contentType.includes('json')) {
     const allLines = raw.split(/\r?\n/);
     const startLine = Math.max(1, Number.isFinite(requestedStart) ? Math.floor(requestedStart) : 1);
@@ -130,7 +139,7 @@ export async function executeGithubRequest(token, input) {
     }
     const actualEnd = included ? startLine + included - 1 : startLine - 1;
     return JSON.stringify({
-      status: response.status,
+      status: responseStatus,
       data: {
         path: url.pathname,
         start_line: startLine,
@@ -144,6 +153,7 @@ export async function executeGithubRequest(token, input) {
     });
   }
 
+  const response = {status: responseStatus, headers: new Headers({'content-type': contentType})};
   let payload = raw;
   try { payload = raw ? JSON.parse(raw) : null; } catch {}
   const nextLink = response.headers.get('link') || '';
