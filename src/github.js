@@ -420,7 +420,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
   }
 
   let commitSha = requestedRef;
-  if (!/^[0-9a-f]{40}$/i.test(requestedRef)) {
+  if (db && !/^[0-9a-f]{40}$/i.test(requestedRef)) {
     const refCacheKey = 'github-ref:' + repository + ':' + requestedRef;
     commitSha = fileCache.get(refCacheKey);
     if (!commitSha) {
@@ -516,6 +516,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
       ).bind(repository, commitSha, file.path, file.content, file.content.length));
       if (typeof db.batch === 'function') await db.batch(statements);
       else await Promise.all(statements.map(statement => statement.run()));
+      await db.prepare("DELETE FROM github_file_cache WHERE cached_at < datetime('now', '-14 days')").run();
     } catch (error) {
       console.warn('GitHub persistent cache write failed:', error?.message || error);
     }
@@ -688,7 +689,9 @@ export const GITHUB_TOOLS = [
         properties: {
           repository: { type: 'string', description: 'owner/name' },
           ref: { type: 'string', description: 'Ветка, tag или commit SHA; по умолчанию main.' },
-          paths: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20 }
+          paths: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20 },
+          start_line: { type: 'integer', minimum: 1 },
+          end_line: { type: 'integer', minimum: 1 }
         },
         required: ['repository', 'paths'], additionalProperties: false
       }
