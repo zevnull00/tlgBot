@@ -20,7 +20,44 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
   'Если GitHub не нужен для ответа, отвечай обычным текстом. Не выдавай блок вызова инструмента пользователю как обычный ответ.'
 ].join('\n');
 
-const TOOL_BLOCK = /\\?<github_tool_call>\s*([\s\S]*?)\s*\\?<\/github_tool_call[}>]/gi;
+const TOOL_BLOCK = /<github_tool_call>\s*([\s\S]*?)\s*<\/github_tool_call[}>]/gi;
+
+export function extractGithubToolCalls(content) {
+  const source = String(content || '');
+  const normalized = source.replace(/\\+(?=<\\/?github_tool_call)/gi, '');
+  const regex = new RegExp(TOOL_BLOCK.source, 'gi');
+  const calls = [];
+  let matches = 0, match;
+  while ((match = regex.exec(normalized)) !== null) {
+    matches += 1;
+    const payload = String(match[1] || '').trim().replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/i, '');
+    try {
+      const value = JSON.parse(payload);
+      if (value && typeof value === 'object' && !Array.isArray(value)
+        && typeof value.path === 'string' && value.path.startsWith('/')
+        && (value.method === undefined || typeof value.method === 'string')) calls.push(value);
+    } catch {}
+  }
+  const openers = (normalized.match(/<github_tool_call>/gi) || []).length;
+  return {
+    calls,
+    hasToolMarkup: openers > 0 || /<\/github_tool_call/i.test(normalized),
+    malformedCount: Math.max(0, openers - matches) + (matches - calls.length),
+    remainder: normalized.replace(new RegExp(TOOL_BLOCK.source, 'gi'), '').trim()
+  };
+}
+export function parseGithubToolCall(content) {
+  return extractGithubToolCalls(content).calls[0] || null;
+}
+export function sanitizeAssistantText(content) {
+  const clean = String(content || '')
+    .replace(/<\|start\|>\s*assistant\s*(?:<\|channel\|>[^<\r\n]+)?\s*<\|message\|>/gi, '')
+    .replace(/<\|(?:channel\|>(?:analysis|commentary|final|justify|confidence|summary|complete|notification)|im_end\||fim_suffix\||end\||call\|)>/gi, '')
+    .replace(/<\|(?:start|message)\|>/gi, '').trim();
+  if (!clean || /<\/?github_tool_call\b|<\|(?:start|message|channel|call|analysis|commentary|final|im_end|fim_suffix)\|>|\bto=github(?:_api|_tool_call)\b/i.test(clean)) return null;
+  if (/\{\s*["']method["']\s*:\s*["'](?:GET|POST|PUT|PATCH|DELETE)["'][\s\S]{0,300}["']path["']\s*:/i.test(clean)) return null;
+  return clean;
+}
 
 export function extractGithubToolCalls(content) {
   const source = String(content || ''), regex = new RegExp(TOOL_BLOCK.source, 'gi');

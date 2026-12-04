@@ -9,7 +9,7 @@ export function versionedReplyMarkup(markup, revision) {
   })) };
 }
 export function parseVersionedCallback(value) {
-  const match = String(value || '').match(/^u:(\\d+):([\\s\\S]+)$/);
+  const match = String(value || '').match(/^u:(\d+):([\s\S]+)$/);
   if (!match) return null;
   const revision = Number(match[1]);
   return Number.isSafeInteger(revision) ? { revision, data: match[2] } : null;

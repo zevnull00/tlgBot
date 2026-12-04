@@ -119,6 +119,6 @@ test('preserves structured REG.RU tool_calls as a GitHub tool envelope', async (
   try {
     const result = await createCompletion('api-key', { model: 'test-model', messages: [{ role: 'user', content: 'list repos' }] });
     assert.match(result.answer, /<github_tool_call>/);
-    assert.match(result.answer, /"path":"\\\\/user\\\\/repos"/);
+    assert.ok(result.answer.includes('"path":"/user/repos"'));
   } finally { globalThis.fetch = originalFetch; }
 });
