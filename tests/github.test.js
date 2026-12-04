@@ -533,3 +533,34 @@ test('caches repository tree metadata by immutable commit SHA in D1', async () =
     assert.equal(fetchCalls, 4);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test('falls back to parallel Contents API reads when GraphQL is unavailable', async () => {
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async (url, options) => {
+    const parsed = new URL(url);
+    requested.push(parsed.pathname);
+    if (parsed.pathname === '/graphql') {
+      return new Response(JSON.stringify({
+        data: { repository: null },
+        errors: [{ message: 'GraphQL endpoint unavailable' }]
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('fallback content for ' + parsed.pathname, {
+      status: 200, headers: { 'content-type': 'text/plain; charset=utf-8' }
+    });
+  };
+  try {
+    const results = await executeGithubToolCalls('token', [{
+      id: 'read-fallback',
+      function: { name: 'github_read_files', arguments: JSON.stringify({
+        repository: 'owner/repo', ref: 'main', paths: ['README.md', 'src/index.js']
+      }) }
+    }]);
+    assert.equal(requested.length, 3);
+    assert.equal(requested[0], '/graphql');
+    const payload = JSON.parse(results[0].content);
+    assert.ok(payload.files.every(file => file.content.includes('fallback content')));
+  } finally { globalThis.fetch = originalFetch; }
+});

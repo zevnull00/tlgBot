@@ -46,8 +46,9 @@ Initial durable repository context is now implemented in D1:
   and caches compact path/size/blob-SHA metadata by repository + ref + commit SHA.
 - Repeating the index request for an unchanged commit reuses the cached tree metadata instead of downloading
   the tree again. The tree cache is used only when its compact JSON fits the 80 KB D1 cache budget.
-- `github_read_files` resolves the same commit SHA and caches raw source files by repository + commit SHA + path.
-  A branch moving to a new commit naturally produces a cache miss.
+- `github_read_files` resolves the same commit SHA and reads multiple files in one GraphQL request, with
+  parallel Contents API fallback when GraphQL cannot return a text blob. Raw source files are cached by
+  repository + commit SHA + path; a branch moving to a new commit naturally produces a cache miss.
 - Cache entries older than 14 days are ignored/pruned; files larger than 80 KB are kept only in task-local cache.
 - Batch reads return the resolved commit SHA; `github_commit_files` can pin writes to that exact snapshot.
 

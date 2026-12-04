@@ -437,7 +437,7 @@ export async function executeGithubIndexRepository(token, args, fileCache = new 
         return JSON.stringify({
           repository, ref: refName, commit_sha: commitSha,
           tree_sha: cached.tree_sha, file_count: Number(cached.file_count || entries.length),
-          tree_truncated: Boolean(cached.tree_truncated), cached: true,
+          tree_truncated: Boolean(cached.tree_truncated), paths_truncated: entries.length > 120, cached: true,
           files: entries.slice(0, 120)
         });
       }
@@ -478,7 +478,7 @@ export async function executeGithubIndexRepository(token, args, fileCache = new 
   }
   return JSON.stringify({
     repository, ref: refName, commit_sha: commitSha, tree_sha: treeSha,
-    file_count: entries.length, tree_truncated: Boolean(tree?.truncated),
+    file_count: entries.length, tree_truncated: Boolean(tree?.truncated), paths_truncated: entries.length > 120,
     cached: false, files: entries.slice(0, 120)
   });
 }
