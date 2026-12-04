@@ -164,7 +164,7 @@ test('reads GitHub source files as decoded text with line ranges', async () => {
   const originalFetch = globalThis.fetch;
   let requestUrl = '';
   let requestOptions;
-  const source = Array.from({ length: 220 }, (_, index) => 'line ' + (index + 1)).join('\\n');
+  const source = Array.from({ length: 220 }, (_, index) => 'line ' + (index + 1)).join('\n');
   globalThis.fetch = async (url, options) => {
     requestUrl = String(url);
     requestOptions = options;
@@ -180,8 +180,8 @@ test('reads GitHub source files as decoded text with line ranges', async () => {
     assert.equal(result.data.start_line, 101);
     assert.equal(result.data.end_line, 120);
     assert.equal(result.data.total_lines, 220);
-    assert.equal(result.data.content.split('\\n')[0], 'line 101');
-    assert.equal(result.data.content.split('\\n').at(-1), 'line 120');
+    assert.equal(result.data.content.split('\n')[0], 'line 101');
+    assert.equal(result.data.content.split('\n').at(-1), 'line 120');
     assert.equal(result.data.next_start_line, 121);
   } finally {
     globalThis.fetch = originalFetch;
