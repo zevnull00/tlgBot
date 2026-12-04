@@ -49,7 +49,7 @@ export async function executeGithubRequest(token, input) {
 
   // Read GitHub source files as decoded text and return a bounded line window.
   // start_line/end_line are bot-only query parameters, stripped before the API call.
-  const isContentsFile = method === 'GET' && /^\\/repos\\/[^/]+\\/[^/]+\\/contents\\/.test(url.pathname);
+  const isContentsFile = method === 'GET' && /^\/repos\/[^/]+\/[^/]+\/contents\//.test(url.pathname);
   const requestedStart = Number(url.searchParams.get('start_line') || 1);
   const requestedEnd = Number(url.searchParams.get('end_line') || (requestedStart + MAX_FILE_CHUNK_LINES - 1));
   if (isContentsFile) {
