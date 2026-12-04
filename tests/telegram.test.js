@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { editText, markdownToTelegramHtml, sendText } from '../src/telegram.js';
+import { deleteMessage, editText, markdownToTelegramHtml, sendText } from '../src/telegram.js';
 
 test('editText updates the persistent Telegram progress message', async () => {
   const originalFetch = globalThis.fetch;
@@ -95,6 +95,26 @@ test('Telegram API requests have a bounded timeout', async () => {
     await sendText('bot-token', 123, 'hello');
     assert.ok(requestOptions.signal instanceof AbortSignal);
     assert.equal(requestOptions.signal.aborted, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('deleteMessage removes the previous inline menu page', async () => {
+  const originalFetch = globalThis.fetch;
+  let requestUrl = '';
+  let requestPayload = null;
+  globalThis.fetch = async (url, options) => {
+    requestUrl = String(url);
+    requestPayload = JSON.parse(options.body);
+    return new Response(JSON.stringify({ ok: true, result: true }), {
+      status: 200, headers: { 'content-type': 'application/json' }
+    });
+  };
+  try {
+    assert.equal(await deleteMessage('bot-token', 123, 456), true);
+    assert.match(requestUrl, /\\/botbot-token\\/deleteMessage$/);
+    assert.deepEqual(requestPayload, { chat_id: 123, message_id: 456 });
   } finally {
     globalThis.fetch = originalFetch;
   }
