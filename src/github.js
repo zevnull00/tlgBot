@@ -404,10 +404,10 @@ function validateRepositoryName(repository) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) throw new Error('repository должен иметь формат owner/name.');
   return value;
 }
-async function resolveGithubCommitSha(token, repository, ref, fileCache = new Map(), db = null) {
+async function resolveGithubCommitSha(token, repository, ref, fileCache = new Map(), db = null, forceResolve = false) {
   const value = String(ref || 'main').trim();
   if (/^[0-9a-f]{40}$/i.test(value)) return value;
-  if (!db) return value;
+  if (!db && !forceResolve) return value;
   const cacheKey = 'github-ref:' + repository + ':' + value;
   const cached = fileCache.get(cacheKey);
   if (cached) return cached;
@@ -425,7 +425,7 @@ export async function executeGithubIndexRepository(token, args, fileCache = new 
   const repository = validateRepositoryName(args?.repository);
   const refName = String(args?.ref || 'main').trim();
   if (!refName || refName.length > 255) throw new Error('Укажи корректную ветку или commit SHA.');
-  const commitSha = await resolveGithubCommitSha(token, repository, refName, fileCache, db);
+  const commitSha = await resolveGithubCommitSha(token, repository, refName, fileCache, db, true);
 
   if (db && typeof db.prepare === 'function') {
     try {
@@ -456,6 +456,7 @@ export async function executeGithubIndexRepository(token, args, fileCache = new 
     path: '/repos/' + repository + '/git/trees/' + encodeURIComponent(treeSha) + '?recursive=1',
     response_limit: 1000000
   }, fileCache));
+  if (tree?.data_excerpt) throw new Error('Git Tree репозитория превышает безопасный размер ответа. Используй поиск по путям и раздели исследование на части.');
   const entries = Array.isArray(tree?.tree) ? tree.tree
     .filter(entry => entry && entry.type === 'blob')
     .map(entry => ({
@@ -465,7 +466,7 @@ export async function executeGithubIndexRepository(token, args, fileCache = new 
     }))
     .filter(entry => entry.path && entry.sha) : [];
   const treeJson = JSON.stringify(entries);
-  if (db && typeof db.prepare === 'function' && new TextEncoder().encode(treeJson).byteLength <= 80000) {
+  if (db && typeof db.prepare === 'function' && !tree?.truncated && new TextEncoder().encode(treeJson).byteLength <= 80000) {
     try {
       await db.prepare(
         'INSERT OR REPLACE INTO github_repo_index (repository, ref_name, commit_sha, tree_sha, tree_json, file_count, tree_truncated, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)'

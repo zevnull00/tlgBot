@@ -466,3 +466,65 @@ test('persists immutable source contents in D1 and reuses them on the next task'
     assert.ok(JSON.parse(second[0].content).files[0].content.includes('cached body'));
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test('caches repository tree metadata by immutable commit SHA in D1', async () => {
+  const originalFetch = globalThis.fetch;
+  const commitSha = '0123456789abcdef0123456789abcdef01234567';
+  const treeSha = 'abcdef0123456789abcdef0123456789abcdef01';
+  let fetchCalls = 0;
+  let storedIndex = null;
+  const db = {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            async first() {
+              if (sql.includes('SELECT tree_sha, tree_json')) return storedIndex;
+              return null;
+            },
+            async run() {
+              if (sql.includes('INSERT OR REPLACE INTO github_repo_index')) {
+                storedIndex = {
+                  tree_sha: args[3], tree_json: args[4], file_count: args[5],
+                  tree_truncated: args[6]
+                };
+              }
+              return { success: true };
+            }
+          };
+        }
+      };
+    }
+  };
+  globalThis.fetch = async url => {
+    fetchCalls += 1;
+    const path = new URL(url).pathname;
+    let payload;
+    if (path.endsWith('/git/ref/heads/main')) payload = { object: { sha: commitSha } };
+    else if (path.endsWith('/git/commits/' + commitSha)) payload = { tree: { sha: treeSha } };
+    else if (path.endsWith('/git/trees/' + treeSha)) payload = {
+      truncated: false,
+      tree: [
+        { path: 'README.md', type: 'blob', sha: 'blob-1', size: 12 },
+        { path: 'src/index.js', type: 'blob', sha: 'blob-2', size: 34 },
+        { path: 'src', type: 'tree', sha: 'tree-1' }
+      ]
+    };
+    else throw new Error('Unexpected request: ' + path);
+    return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const call = () => executeGithubToolCalls('token', [{
+      id: 'index',
+      function: { name: 'github_index_repository', arguments: JSON.stringify({ repository: 'owner/repo', ref: 'main' }) }
+    }], { db });
+    const first = JSON.parse((await call())[0].content);
+    const second = JSON.parse((await call())[0].content);
+    assert.equal(first.cached, false);
+    assert.equal(second.cached, true);
+    assert.equal(first.commit_sha, commitSha);
+    assert.equal(second.file_count, 2);
+    assert.equal(fetchCalls, 4);
+  } finally { globalThis.fetch = originalFetch; }
+});
