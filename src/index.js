@@ -376,7 +376,7 @@ async function replyToUser(env, user, chat, msg) {
 async function handleMessage(env, msg) {
   const chat = msg.chat && msg.chat.id, id = msg.from && msg.from.id;
   if (!chat || !id || !msg.chat || msg.chat.type !== 'private') return;
-  const raw = String(msg.text || '').trim(), command = raw.match(/^\/(\w+)/);
+  const raw = String(msg.text || '').trim(), command = raw.match(/^\/([a-z0-9_]+)(?:@[a-z0-9_]+)?/i);
   const cmd = command ? command[1].toLowerCase() : '';
   if (cmd === 'id') return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Твой Telegram ID: ' + id + '\n\nДобавь его в Worker Secret ALLOWED_USER_IDS.');
   if (!allowed(env, id)) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Нет доступа. Сначала /id, затем добавь свой ID в ALLOWED_USER_IDS в Cloudflare.');
