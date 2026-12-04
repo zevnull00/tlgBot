@@ -60,6 +60,10 @@ export function markdownToTelegramHtml(markdown) {
   text = text.replace(/__([^_\n]+)__/g, '<b>$1</b>');
   text = text.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
   text = text.replace(/(^|[^\*])\*([^*\n]+)\*(?!\*)/g, '$1<i>$2</i>');
+  text = text.replace(/(^|[\s([{])_([^_\n]+)_(?=$|[\s)\]},.!?;:])/gm, '$1<i>$2</i>');
+  text = text.replace(/^(?:---+|___+|\*\*\*+)$/gm, '━━━━━━━━━━━━━━━━');
+  text = text.replace(/^\s*[-+*][ \t]+\[ \][ \t]*/gm, '☐ ');
+  text = text.replace(/^\s*[-+*][ \t]+\[[xX]\][ \t]*/gm, '☑ ');
   text = text.replace(/^\s*[-+*][ \t]+/gm, '• ');
   text = text.replace(/^&gt;[ \t]?/gm, '› ');
 
