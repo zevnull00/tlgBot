@@ -176,7 +176,7 @@ test('reads GitHub source files as decoded text with line ranges', async () => {
       path: '/repos/owner/repo/contents/src/index.js?ref=main&start_line=101&end_line=120'
     }));
     assert.equal(requestUrl, 'https://api.github.com/repos/owner/repo/contents/src/index.js?ref=main');
-    assert.equal(requestOptions.headers.accept, 'application/vnd.github.raw');
+    assert.equal(requestOptions.headers.accept, 'application/vnd.github.raw+json');
     assert.equal(result.data.start_line, 101);
     assert.equal(result.data.end_line, 120);
     assert.equal(result.data.total_lines, 220);
