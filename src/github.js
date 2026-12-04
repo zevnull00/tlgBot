@@ -77,3 +77,27 @@ export async function executeGithubRequest(token, input) {
   }
   return output;
 }
+
+
+export async function getGithubConnectionStatus(token) {
+  if (!token) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
+  const response = await fetch(API_BASE + '/user', {
+    method: 'GET',
+    headers: {
+      authorization: 'Bearer ' + token,
+      accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28'
+    },
+    signal: AbortSignal.timeout(15000)
+  });
+  let data;
+  try { data = await response.json(); } catch { data = {}; }
+  if (!response.ok) {
+    throw new Error('GitHub API HTTP ' + response.status + ': ' + String(data?.message || response.statusText).slice(0, 500));
+  }
+  if (!data?.login) throw new Error('GitHub не вернул имя аккаунта. Проверь GITHUB_TOKEN.');
+  return {
+    login: String(data.login),
+    scopes: response.headers.get('x-oauth-scopes') || ''
+  };
+}

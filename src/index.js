@@ -1,7 +1,7 @@
 import { answerCallback, downloadTelegramFile, sendText, sendTyping } from './telegram.js';
 import { createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
-import { executeGithubRequest, GITHUB_AGENT_INSTRUCTIONS, parseGithubToolCall } from './github.js';
+import { executeGithubRequest, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, parseGithubToolCall } from './github.js';
 
 const MENU = { inline_keyboard: [
   [{ text: '🆕 Новый диалог', callback_data: 'new' }, { text: '🗂 Мои диалоги', callback_data: 'history:0' }],
@@ -115,6 +115,7 @@ async function showSettings(env, chat, user) {
     '⚙️ Настройки\n\nСистемная инструкция: ' + (user.system_prompt ? 'задана' : 'не задана') +
     '\nИзменить её можно командой /prompt текст.',
     { reply_markup: { inline_keyboard: [
+      [{ text: '🐙 Проверить GitHub', callback_data: 'githubstatus' }],
       [{ text: '📝 Посмотреть инструкцию', callback_data: 'promptshow' }],
       [{ text: '♻️ Сбросить инструкцию', callback_data: 'promptresetask' }],
       [{ text: '↩️ Главное меню', callback_data: 'menu' }]
@@ -156,6 +157,15 @@ async function handleCallback(env, cb) {
   const user = await getUser(env, id), data = String(cb.data || '');
   if (data === 'menu') return sendMenu(env, chat, user);
   if (data === 'settings') return showSettings(env, chat, user);
+  if (data === 'githubstatus') {
+    try {
+      const status = await getGithubConnectionStatus(env.GITHUB_TOKEN);
+      const scopes = status.scopes ? status.scopes.split(',').map(x => x.trim()).join(', ') : 'GitHub не передал список OAuth scopes';
+      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\\nАккаунт: @' + status.login + '\\nРазрешения токена: ' + scopes, { reply_markup: MENU });
+    } catch (error) {
+      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 500), { reply_markup: MENU });
+    }
+  }
   if (data === 'promptshow') return sendText(env.TELEGRAM_BOT_TOKEN, chat, '📝 Системная инструкция\n\n' + (user.system_prompt || '(не задана)'), { reply_markup: MENU });
   if (data === 'promptresetask') return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Сбросить системную инструкцию?', { reply_markup: { inline_keyboard: [[{ text: '♻️ Да, сбросить', callback_data: 'promptresetconfirm' }], [{ text: '↩️ Отмена', callback_data: 'settings' }]] } });
   if (data === 'promptresetconfirm') { await env.DB.prepare("UPDATE users SET system_prompt = '' WHERE telegram_user_id = ?").bind(user.telegram_user_id).run(); return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Системная инструкция сброшена.', { reply_markup: MENU }); }
@@ -229,11 +239,24 @@ async function handleMessage(env, msg) {
   if (!allowed(env, id)) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Нет доступа. Сначала /id, затем добавь свой ID в ALLOWED_USER_IDS в Cloudflare.');
   const user = await getUser(env, id);
   if (['start', 'menu', 'help'].includes(cmd)) return sendMenu(env, chat, user);
-  if (cmd === 'new') { await createChat(env, user); return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Новый диалог создан.', { reply_markup: MENU }); }
+  const normalizedText = raw.toLowerCase().replace(/ё/g, 'е').replace(/[.!?…]+$/g, '').replace(/\\s+/g, ' ').trim();
+  if (cmd === 'new' || ['новый диалог', 'начать новый диалог', 'создать новый диалог', 'начни новый диалог'].includes(normalizedText)) {
+    await createChat(env, user);
+    return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🆕 Новый диалог создан. Контекст предыдущего диалога не используется. Пиши сообщение.', { reply_markup: MENU });
+  }
   if (cmd === 'models' || cmd === 'model') return showModels(env, chat);
   if (cmd === 'usage' || cmd === 'balance') return showUsage(env, chat, user);
   if (cmd === 'history') return showHistory(env, chat, user);
   if (cmd === 'settings') return showSettings(env, chat, user);
+  if (cmd === 'github') {
+    try {
+      const status = await getGithubConnectionStatus(env.GITHUB_TOKEN);
+      const scopes = status.scopes ? status.scopes.split(',').map(x => x.trim()).join(', ') : 'GitHub не передал список OAuth scopes';
+      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\\nАккаунт: @' + status.login + '\\nРазрешения токена: ' + scopes, { reply_markup: MENU });
+    } catch (error) {
+      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 500), { reply_markup: MENU });
+    }
+  }
   if (cmd === 'prompt') {
     const prompt = raw.replace(/^\/prompt\s*/i, '').trim();
     if (!prompt) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Задать системную инструкцию: /prompt текст\nСбросить: /resetprompt\n\nСейчас: ' + (user.system_prompt || '(не задана)'));
