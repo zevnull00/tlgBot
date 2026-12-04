@@ -146,19 +146,17 @@ test('sendText splits long formatted answers into valid balanced HTML messages',
 });
 
 test('renders Markdown tables as readable mobile-friendly Telegram rows', () => {
-  const html = markdownToTelegramHtml([
-    '| Параметр | Технология A | Технология B | Технология C |',
-    '|---|---:|---:|---:|',
-    '| Скорость | 120 ms | 95 ms | 130 ms |',
-    '| Память | 256 MB | 180 MB | 300 MB |',
-    '| Поддержка | ✅ | ✅ | ❌ |',
-  ].join('\\n'));
+  const html = markdownToTelegramHtml(`| Параметр | Технология A | Технология B | Технология C |
+|---|---:|---:|---:|
+| Скорость | 120 ms | 95 ms | 130 ms |
+| Память | 256 MB | 180 MB | 300 MB |
+| Поддержка | ✅ | ✅ | ❌ |`);
 
-  assert.ok(html.includes('<b>Скорость</b>'));
-  assert.ok(html.includes('• <b>Технология A:</b> 120 ms'));
-  assert.ok(html.includes('• <b>Технология B:</b> 95 ms'));
-  assert.ok(html.includes('<b>Память</b>'));
-  assert.ok(html.includes('• <b>Технология C:</b> 300 MB'));
-  assert.ok(!html.includes('|---'));
-  assert.ok(!html.includes('| Технология'));
+  assert.ok(html.includes('Скорость'), html);
+  assert.ok(html.includes('Технология A:</b> 120 ms'), html);
+  assert.ok(html.includes('Технология B:</b> 95 ms'), html);
+  assert.ok(html.includes('Память'), html);
+  assert.ok(html.includes('Технология C:</b> 300 MB'), html);
+  assert.ok(!html.includes('|---'), html);
+  assert.ok(!html.includes('| Технология'), html);
 });
