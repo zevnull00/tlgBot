@@ -20,7 +20,7 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
   'Если GitHub не нужен для ответа, отвечай обычным текстом. Не выдавай блок вызова инструмента пользователю как обычный ответ.'
 ].join('\n');
 
-const TOOL_BLOCK = /\\{0,2}<github_tool_call\b[^>]*>\s*([\s\S]*?)\s*\\{0,2}<\/github_tool_call\s*[}>]/gi;
+const TOOL_BLOCK = /\\?<github_tool_call>\s*([\s\S]*?)\s*\\?<\/github_tool_call[}>]/gi;
 
 export function extractGithubToolCalls(content) {
   const source = String(content || ''), regex = new RegExp(TOOL_BLOCK.source, 'gi');
