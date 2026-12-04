@@ -10,3 +10,16 @@ binding = "DB"
 database_name = "tlgbot-db"
 database_id = "d7f7776a-45c1-4634-a51a-519d77ddb913"
 migrations_dir = "migrations"
+
+[[queues.producers]]
+binding = "BOT_UPDATES"
+queue = "tlgbot-updates"
+
+[[queues.consumers]]
+queue = "tlgbot-updates"
+max_batch_size = 1
+max_batch_timeout = 1
+max_retries = 5
+dead_letter_queue = "tlgbot-updates-dlq"
+max_concurrency = 1
+retry_delay = 10
