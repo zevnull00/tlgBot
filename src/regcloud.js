@@ -3,18 +3,18 @@ const BASE_URL = 'https://ai.reg.cloud/v1';
 async function apiRequest(apiKey, path, options = {}, timeoutMs = 60000) {
   let response;
   try {
-    response = await fetch(`${BASE_URL}${path}`, {
+    response = await fetch(BASE_URL + path, {
       ...options,
       signal: options.signal || AbortSignal.timeout(timeoutMs),
       headers: {
-        authorization: `Bearer ${apiKey}`,
+        authorization: 'Bearer ' + apiKey,
         'content-type': 'application/json',
         ...(options.headers || {}),
       },
     });
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timed out|timeout/i.test(String(error?.message || ''))) {
-      throw new Error(`REG.RU не ответил за ${Math.ceil(timeoutMs / 1000)} секунд. Запрос остановлен, чтобы бот не зависал бесконечно.`);
+      throw new Error('REG.RU не ответил за ' + Math.ceil(timeoutMs / 1000) + ' секунд. Запрос остановлен, чтобы бот не зависал бесконечно.');
     }
     throw error;
   }
@@ -24,11 +24,11 @@ async function apiRequest(apiKey, path, options = {}, timeoutMs = 60000) {
   try {
     data = raw ? JSON.parse(raw) : {};
   } catch {
-    throw new Error(`REG.RU вернул некорректный ответ (${response.status}).`);
+    throw new Error('REG.RU вернул некорректный ответ (' + response.status + ').');
   }
 
   if (!response.ok) {
-    const detail = data?.error?.message || data?.message || `HTTP ${response.status}`;
+    const detail = data?.error?.message || data?.message || ('HTTP ' + response.status);
     throw new Error(String(detail).slice(0, 400));
   }
   return data;
@@ -42,34 +42,85 @@ export async function getModels(apiKey) {
     .map((item) => ({ id: item.id, name: item.name || item.id }));
 }
 
-export async function createCompletion(apiKey, { model, messages, maxTokens = 2500, temperature = 0.6, timeoutMs = 60000 }) {
-  const data = await apiRequest(apiKey, '/chat/completions', {
-    method: 'POST',
-    body: JSON.stringify({
-      model,
-      messages,
-      max_tokens: maxTokens,
-      temperature,
-      stream: false,
-    }),
-  }, timeoutMs);
-
+function extractAssistantText(data) {
   const choice = data?.choices?.[0];
-  const content = choice?.message?.content;
-  let answer = '';
-  if (typeof content === 'string') {
-    answer = content;
-  } else if (Array.isArray(content)) {
-    answer = content.map((part) => part?.text || '').join('\n');
-  }
-  if (!answer.trim()) throw new Error('Модель вернула пустой ответ.');
+  const message = choice?.message;
+  const content = message?.content ?? choice?.text ?? data?.output_text ?? '';
 
-  return {
-    answer: answer.trim(),
-    usage: {
-      promptTokens: Number(data?.usage?.prompt_tokens || 0),
-      completionTokens: Number(data?.usage?.completion_tokens || 0),
-      totalTokens: Number(data?.usage?.total_tokens || 0),
-    },
-  };
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) {
+    return content.map((part) => {
+      if (typeof part === 'string') return part;
+      if (typeof part?.text === 'string') return part.text;
+      if (typeof part?.content === 'string') return part.content;
+      return '';
+    }).filter(Boolean).join('\n').trim();
+  }
+  if (typeof content?.text === 'string') return content.text.trim();
+  if (typeof message?.refusal === 'string' && message.refusal.trim()) return message.refusal.trim();
+  return '';
+}
+
+function describeEmptyCompletion(data, model) {
+  const choice = data?.choices?.[0];
+  const message = choice?.message;
+  const fields = message && typeof message === 'object' ? Object.keys(message).join(', ') : 'нет';
+  const finishReason = choice?.finish_reason || 'не указан';
+  const usageTokens = Number(data?.usage?.completion_tokens || 0);
+  return [
+    'REG.RU вернул ответ без текста даже после повторной попытки.',
+    'Модель: ' + String(data?.model || model || 'неизвестна'),
+    'finish_reason: ' + finishReason,
+    'completion_tokens: ' + usageTokens,
+    'поля message: ' + fields
+  ].join('\n');
+}
+
+export async function createCompletion(apiKey, {
+  model,
+  messages,
+  maxTokens = 2500,
+  temperature = 0.6,
+  timeoutMs = 60000
+}) {
+  let lastData = null;
+
+  // Provider occasionally returns an empty assistant content field; retry once
+  // with an explicit instruction instead of failing the whole Telegram update.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const attemptMessages = attempt === 0
+      ? messages
+      : [
+          ...messages,
+          {
+            role: 'user',
+            content: 'Предыдущая генерация завершилась без текста. Повтори исходную задачу и верни содержательный ответ. Если требуется вызов GitHub-инструмента, верни корректный блок <github_tool_call> с JSON внутри.'
+          }
+        ];
+
+    lastData = await apiRequest(apiKey, '/chat/completions', {
+      method: 'POST',
+      body: JSON.stringify({
+        model,
+        messages: attemptMessages,
+        max_tokens: Math.min(4000, attempt === 0 ? maxTokens : Math.max(maxTokens, 2200)),
+        temperature: attempt === 0 ? temperature : Math.min(temperature, 0.2),
+        stream: false,
+      }),
+    }, timeoutMs);
+
+    const answer = extractAssistantText(lastData);
+    if (answer) {
+      return {
+        answer,
+        usage: {
+          promptTokens: Number(lastData?.usage?.prompt_tokens || 0),
+          completionTokens: Number(lastData?.usage?.completion_tokens || 0),
+          totalTokens: Number(lastData?.usage?.total_tokens || 0),
+        },
+      };
+    }
+  }
+
+  throw new Error(describeEmptyCompletion(lastData, model));
 }
