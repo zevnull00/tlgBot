@@ -37,7 +37,7 @@ test('editText updates the persistent Telegram progress message', async () => {
 test('converts common Markdown into safe Telegram HTML', () => {
   const html = markdownToTelegramHtml([
     '# Заголовок',
-    '**Жирный текст** и *курсив* и ~~зачёркнутый~~',
+    '**Жирный текст** и *курсив* и _курсив с подчёркиванием_ и ~~зачёркнутый~~',
     '- первый пункт',
     '- второй пункт',
     'Фрагмент \x60const x = 1 < 2;\x60',
@@ -51,6 +51,7 @@ test('converts common Markdown into safe Telegram HTML', () => {
   assert.ok(html.includes('<b>Заголовок</b>'));
   assert.ok(html.includes('<b>Жирный текст</b>'));
   assert.ok(html.includes('<i>курсив</i>'));
+  assert.ok(html.includes('<i>курсив с подчёркиванием</i>'));
   assert.ok(html.includes('<s>зачёркнутый</s>'));
   assert.ok(html.includes('• первый пункт'));
   assert.ok(html.includes('<code>const x = 1 &lt; 2;</code>'));
