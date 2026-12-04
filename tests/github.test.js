@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeGithubRequest, getGithubConnectionStatus, parseGithubToolCall } from '../src/github.js';
+import { executeGithubRequest, formatRepositoryList, getGithubConnectionStatus, isRepositoryListRequest, listAuthenticatedUserRepositories, parseGithubToolCall } from '../src/github.js';
 
 test('parses a GitHub tool call block', () => {
   const call = parseGithubToolCall('<github_tool_call>\n{"method":"GET","path":"/user/repos"}\n</github_tool_call>');
@@ -101,4 +101,60 @@ test('includes GitHub 403 diagnostics without exposing the token', async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+
+test('detects repository listing requests without invoking an LLM', () => {
+  assert.equal(isRepositoryListRequest('Покажи мои репозитории GitHub и отсортируй по обновлению'), true);
+  assert.equal(isRepositoryListRequest('list my GitHub repos'), true);
+  assert.equal(isRepositoryListRequest('Почему GitHub возвращает 403?'), false);
+});
+
+test('lists all repository pages and normalizes result fields', async () => {
+  const originalFetch = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async (url, options) => {
+    requested.push({ url: String(url), options });
+    if (requested.length === 1) {
+      return new Response(JSON.stringify([{
+        full_name: 'example/older', description: 'Older repo', html_url: 'https://github.com/example/older', updated_at: '2026-01-01T00:00:00Z'
+      }]), {
+        status: 200,
+        headers: { link: '<https://api.github.com/user/repos?per_page=100&sort=updated&direction=desc&page=2>; rel="next"' }
+      });
+    }
+    return new Response(JSON.stringify([{
+      full_name: 'example/newer', description: null, html_url: 'https://github.com/example/newer', updated_at: '2026-02-01T00:00:00Z'
+    }]), { status: 200 });
+  };
+
+  try {
+    const pages = [];
+    const result = await listAuthenticatedUserRepositories(' ghp_test_token ', { onPage: async page => pages.push(page) });
+    assert.equal(requested.length, 2);
+    assert.deepEqual(pages, [1, 2]);
+    assert.equal(requested[0].url, 'https://api.github.com/user/repos?per_page=100&sort=updated&direction=desc');
+    assert.equal(requested[0].options.headers.authorization, 'Bearer ghp_test_token');
+    assert.equal(requested[0].options.headers['user-agent'], 'REG.AI-Telegram-Bot/1.0');
+    assert.deepEqual(result.repositories.map(item => item.name), ['example/newer', 'example/older']);
+    assert.equal(result.truncated, false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('formats repository names, descriptions and last update timestamps', () => {
+  const output = formatRepositoryList({
+    repositories: [{
+      name: 'example/repo',
+      description: 'Test description',
+      url: 'https://github.com/example/repo',
+      updatedAt: '2026-02-01T12:30:00Z'
+    }],
+    truncated: false
+  });
+  assert.match(output, /example\\/repo/);
+  assert.match(output, /Test description/);
+  assert.match(output, /2026-02-01 12:30 UTC/);
+  assert.match(output, /https:\\/\\/github.com\\/example\\/repo/);
 });
