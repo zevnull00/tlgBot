@@ -128,7 +128,7 @@ export async function editText(token, chatId, messageId, text, extra = {}) {
   });
 }
 
-export async function answerCallback(token, callbackQueryId, text) {
+export async function deleteMessage(token, chatId, messageId) {\n  return telegramCall(token, 'deleteMessage', { chat_id: chatId, message_id: messageId });\n}\n\nexport async function answerCallback(token, callbackQueryId, text) {
   return telegramCall(token, 'answerCallbackQuery', {
     callback_query_id: callbackQueryId,
     ...(text ? { text: String(text).slice(0, 180) } : {}),
