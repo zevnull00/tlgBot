@@ -41,12 +41,8 @@ async function activeChat(env, user) {
 }
 async function sendMenu(env, chat, user) {
   await sendText(env.TELEGRAM_BOT_TOKEN, chat,
-    'Привет! Я REG.AI — бот для работы с моделями REG.RU AI.
-
-Текущая модель: ' + (user.selected_model || 'не выбрана') +
-    '
-
-Напиши сообщение, чтобы начать диалог. Настройки — в меню ниже.', { reply_markup: MENU });
+    'Привет! Я REG.AI — бот для работы с моделями REG.RU AI.\n\nТекущая модель: ' + (user.selected_model || 'не выбрана') +
+    '\n\nНапиши сообщение, чтобы начать диалог. Настройки — в меню ниже.', { reply_markup: MENU });
 }
 async function showModels(env, chat, page = 0, previousMessageId = null) {
   const models = await getModels(env.REGCLOUD_API_KEY), size = 8;
@@ -67,17 +63,9 @@ async function showModels(env, chat, page = 0, previousMessageId = null) {
 }
 async function showUsage(env, chat, user) {
   const input = Number(user.prompt_tokens || 0), output = Number(user.completion_tokens || 0);
-  const text = '💳 Статистика бота
-
-Запросов: ' + Number(user.request_count || 0) +
-    '
-Входящие токены: ' + input + '
-Исходящие токены: ' + output + '
-Всего токенов: ' + (input + output) +
-    '
-Примерные расходы: ' + formatRub(user.estimated_cost_rub || 0) + '
-
-Расходы рассчитаны по тарифам из каталога REG.RU и фактическим токенам ответов. Это оценка, а не данные биллинга или денежный остаток.';
+  const text = '💳 Статистика бота\n\nЗапросов: ' + Number(user.request_count || 0) +
+    '\nВходящие токены: ' + input + '\nИсходящие токены: ' + output + '\nВсего токенов: ' + (input + output) +
+    '\nПримерные расходы: ' + formatRub(user.estimated_cost_rub || 0) + '\n\nРасходы рассчитаны по тарифам из каталога REG.RU и фактическим токенам ответов. Это оценка, а не данные биллинга или денежный остаток.';
   await sendText(env.TELEGRAM_BOT_TOKEN, chat, text, { reply_markup: { inline_keyboard: [
     [{ text: 'Открыть REG.RU AI Models', url: 'https://cloud.reg.ru/panel/ai-models' }],
     [{ text: '↩️ Меню', callback_data: 'menu' }]
@@ -98,8 +86,7 @@ async function showHistory(env, chat, user, page = 0) {
   if (nav.length) rows.push(nav);
   rows.push([{ text: '🆕 Новый диалог', callback_data: 'new' }, { text: '↩️ Меню', callback_data: 'menu' }]);
   const heading = conversations.length
-    ? '🗂 Твои диалоги
-Нажми на название, чтобы открыть. 🗑 — удалить.'
+    ? '🗂 Твои диалоги\nНажми на название, чтобы открыть. 🗑 — удалить.'
     : '🗂 Сохранённых диалогов пока нет.';
   await sendText(env.TELEGRAM_BOT_TOKEN, chat, heading, { reply_markup: { inline_keyboard: rows } });
 }
@@ -108,8 +95,7 @@ async function confirmDeleteConversation(env, chat, user, conversationId) {
     .bind(conversationId, user.telegram_user_id).first();
   if (!conversation) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Этот диалог уже не найден.', { reply_markup: MENU });
   await sendText(env.TELEGRAM_BOT_TOKEN, chat,
-    'Удалить диалог «' + String(conversation.title || 'Диалог').slice(0, 120) + '»?
-Переписка будет удалена без возможности восстановления.',
+    'Удалить диалог «' + String(conversation.title || 'Диалог').slice(0, 120) + '»?\nПереписка будет удалена без возможности восстановления.',
     { reply_markup: { inline_keyboard: [
       [{ text: '🗑 Да, удалить', callback_data: 'deleteconfirm:' + conversation.id }],
       [{ text: '↩️ Отмена', callback_data: 'history:0' }]
@@ -137,11 +123,8 @@ async function deleteConversation(env, chat, user, conversationId) {
 }
 async function showSettings(env, chat, user) {
   await sendText(env.TELEGRAM_BOT_TOKEN, chat,
-    '⚙️ Настройки
-
-Системная инструкция: ' + (user.system_prompt ? 'задана' : 'не задана') +
-    '
-Изменить её можно командой /prompt текст.',
+    '⚙️ Настройки\n\nСистемная инструкция: ' + (user.system_prompt ? 'задана' : 'не задана') +
+    '\nИзменить её можно командой /prompt текст.',
     { reply_markup: { inline_keyboard: [
       [{ text: '🐙 Проверить GitHub', callback_data: 'githubstatus' }],
       [{ text: '📝 Посмотреть инструкцию', callback_data: 'promptshow' }],
@@ -231,8 +214,7 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
       toolResult = JSON.stringify({ error: String(error?.message || error) });
     }
 
-    messages.push({ role: 'user', content: '[Результат выполнения GitHub API-запроса. Проанализируй результат и продолжай задачу, если нужны следующие действия.]
-' + toolResult });
+    messages.push({ role: 'user', content: '[Результат выполнения GitHub API-запроса. Проанализируй результат и продолжай задачу, если нужны следующие действия.]\n' + toolResult });
     await onProgress('🧠 Получил результат GitHub. Проверяю данные...');
   }
   throw new Error('Не удалось завершить агентный цикл.');
@@ -249,19 +231,13 @@ async function handleCallback(env, cb) {
     try {
       const status = await getGithubConnectionStatus(env.GITHUB_TOKEN);
       const scopes = status.scopes ? status.scopes.split(',').map(x => x.trim()).join(', ') : 'список OAuth scopes не применяется или не передан';
-      const limit = status.rateLimitRemaining ? '
-Остаток API-лимита: ' + status.rateLimitRemaining : '';
-      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён
-Аккаунт: @' + status.login + '
-Тип токена: ' + status.tokenType + '
-Разрешения: ' + scopes + limit, { reply_markup: MENU });
+      const limit = status.rateLimitRemaining ? '\nОстаток API-лимита: ' + status.rateLimitRemaining : '';
+      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\nАккаунт: @' + status.login + '\nТип токена: ' + status.tokenType + '\nРазрешения: ' + scopes + limit, { reply_markup: MENU });
     } catch (error) {
       return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 1400), { reply_markup: MENU });
     }
   }
-  if (data === 'promptshow') return sendText(env.TELEGRAM_BOT_TOKEN, chat, '📝 Системная инструкция
-
-' + (user.system_prompt || '(не задана)'), { reply_markup: MENU });
+  if (data === 'promptshow') return sendText(env.TELEGRAM_BOT_TOKEN, chat, '📝 Системная инструкция\n\n' + (user.system_prompt || '(не задана)'), { reply_markup: MENU });
   if (data === 'promptresetask') return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Сбросить системную инструкцию?', { reply_markup: { inline_keyboard: [[{ text: '♻️ Да, сбросить', callback_data: 'promptresetconfirm' }], [{ text: '↩️ Отмена', callback_data: 'settings' }]] } });
   if (data === 'promptresetconfirm') { await env.DB.prepare("UPDATE users SET system_prompt = '' WHERE telegram_user_id = ?").bind(user.telegram_user_id).run(); return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Системная инструкция сброшена.', { reply_markup: MENU }); }
   if (data === 'usage') return showUsage(env, chat, user);
@@ -274,12 +250,7 @@ async function handleCallback(env, cb) {
     await env.DB.prepare('UPDATE users SET selected_model = ? WHERE telegram_user_id = ?').bind(model.id, user.telegram_user_id).run();
     if (user.active_conversation_id) await env.DB.prepare('UPDATE conversations SET model_id = ? WHERE id = ? AND telegram_user_id = ?')
       .bind(model.id, user.active_conversation_id, user.telegram_user_id).run();
-    return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Выбрана модель:
-' + (model.name || model.id) + '
-' + model.id + '
-' + formatModelPrice(model) + '
-
-Стоимость каждого ответа будет оцениваться по фактическому числу токенов.', { reply_markup: MENU });
+    return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Выбрана модель:\n' + (model.name || model.id) + '\n' + model.id + '\n' + formatModelPrice(model) + '\n\nСтоимость каждого ответа будет оцениваться по фактическому числу токенов.', { reply_markup: MENU });
   }
   if (data.startsWith('history:')) return showHistory(env, chat, user, Number(data.split(':')[1]));
   if (data.startsWith('deleteconfirm:')) return deleteConversation(env, chat, user, data.slice('deleteconfirm:'.length));
@@ -297,10 +268,7 @@ async function getMessageContent(env, msg) {
   if (msg.document) {
     const file = await downloadTelegramFile(env.TELEGRAM_BOT_TOKEN, msg.document.file_id, FILE_LIMIT_BYTES);
     const doc = await extractDocumentText(msg.document.file_name || 'file', msg.document.mime_type, file.bytes);
-    text += '
-
-[Файл: ' + (msg.document.file_name || 'без имени') + '; ' + doc.details + ']
-' + doc.text;
+    text += '\n\n[Файл: ' + (msg.document.file_name || 'без имени') + '; ' + doc.details + ']\n' + doc.text;
   }
   if (msg.photo && msg.photo.length) throw new Error('Изображения пока не поддерживаются. Отправь документ или текстовый файл.');
   return text.trim();
@@ -369,10 +337,8 @@ async function replyToUser(env, user, chat, msg) {
       messages.push({
         role: 'system',
         content: GITHUB_AGENT_INSTRUCTIONS + (env.GITHUB_TOKEN
-          ? '
-GitHub-интеграция включена.'
-          : '
-GitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.')
+          ? '\nGitHub-интеграция включена.'
+          : '\nGitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.')
       });
       for (const row of (result.results || []).reverse()) {
         messages.push({ role: row.role, content: row.content });
@@ -400,13 +366,9 @@ GitHub-интеграция пока не настроена: Secret GITHUB_TOKE
     await env.DB.prepare('UPDATE conversations SET title = CASE WHEN title = ? THEN ? ELSE title END, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
       .bind('Новый диалог', title, conversation.id).run();
 
-    await sendText(env.TELEGRAM_BOT_TOKEN, chat, answer.answer + '
-
-— ' + (answer.model || conversation.model_id || user.selected_model || 'REG.RU AI') +
-      '
-Токены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens +
-      '
-Примерная стоимость: ' + (estimatedCost === null ? 'тариф модели не найден' : formatRub(estimatedCost)), { reply_markup: MENU });
+    await sendText(env.TELEGRAM_BOT_TOKEN, chat, answer.answer + '\n\n— ' + (answer.model || conversation.model_id || user.selected_model || 'REG.RU AI') +
+      '\nТокены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens +
+      '\nПримерная стоимость: ' + (estimatedCost === null ? 'тариф модели не найден' : formatRub(estimatedCost)), { reply_markup: MENU });
     answerSent = true;
     await setStatus('✅ Готово. Ответ отправлен.', { reply_markup: MENU })
       .catch(error => console.warn('Telegram completion status update failed:', error?.message || error));
@@ -414,9 +376,7 @@ GitHub-интеграция пока не настроена: Secret GITHUB_TOKE
     if (answerSent) return;
     const detail = String(error?.message || error || 'Неизвестная ошибка').slice(0, 1800);
     console.error('Agent request failed:', error?.stack || detail);
-    const failure = '❌ Не удалось обработать запрос.
-
-' + detail;
+    const failure = '❌ Не удалось обработать запрос.\n\n' + detail;
     try {
       await setStatus(failure, { reply_markup: MENU });
     } catch {
@@ -429,9 +389,7 @@ async function handleMessage(env, msg) {
   if (!chat || !id || !msg.chat || msg.chat.type !== 'private') return;
   const raw = String(msg.text || '').trim(), command = raw.match(/^\/([a-z0-9_]+)(?:@[a-z0-9_]+)?/i);
   const cmd = command ? command[1].toLowerCase() : '';
-  if (cmd === 'id') return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Твой Telegram ID: ' + id + '
-
-Добавь его в Worker Secret ALLOWED_USER_IDS.');
+  if (cmd === 'id') return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Твой Telegram ID: ' + id + '\n\nДобавь его в Worker Secret ALLOWED_USER_IDS.');
   if (!allowed(env, id)) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Нет доступа. Сначала /id, затем добавь свой ID в ALLOWED_USER_IDS в Cloudflare.');
   const user = await getUser(env, id);
   if (['start', 'menu', 'help'].includes(cmd)) return sendMenu(env, chat, user);
@@ -448,22 +406,15 @@ async function handleMessage(env, msg) {
     try {
       const status = await getGithubConnectionStatus(env.GITHUB_TOKEN);
       const scopes = status.scopes ? status.scopes.split(',').map(x => x.trim()).join(', ') : 'список OAuth scopes не применяется или не передан';
-      const limit = status.rateLimitRemaining ? '
-Остаток API-лимита: ' + status.rateLimitRemaining : '';
-      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён
-Аккаунт: @' + status.login + '
-Тип токена: ' + status.tokenType + '
-Разрешения: ' + scopes + limit, { reply_markup: MENU });
+      const limit = status.rateLimitRemaining ? '\nОстаток API-лимита: ' + status.rateLimitRemaining : '';
+      return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 GitHub подключён\nАккаунт: @' + status.login + '\nТип токена: ' + status.tokenType + '\nРазрешения: ' + scopes + limit, { reply_markup: MENU });
     } catch (error) {
       return sendText(env.TELEGRAM_BOT_TOKEN, chat, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 1400), { reply_markup: MENU });
     }
   }
   if (cmd === 'prompt') {
     const prompt = raw.replace(/^\/prompt\s*/i, '').trim();
-    if (!prompt) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Задать системную инструкцию: /prompt текст
-Сбросить: /resetprompt
-
-Сейчас: ' + (user.system_prompt || '(не задана)'));
+    if (!prompt) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Задать системную инструкцию: /prompt текст\nСбросить: /resetprompt\n\nСейчас: ' + (user.system_prompt || '(не задана)'));
     if (prompt.length > 3000) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Максимальная длина инструкции — 3000 символов.');
     await env.DB.prepare('UPDATE users SET system_prompt = ? WHERE telegram_user_id = ?').bind(prompt, user.telegram_user_id).run();
     return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Системная инструкция сохранена.');
