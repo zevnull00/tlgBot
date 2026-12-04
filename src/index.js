@@ -3,7 +3,7 @@ import { createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { estimateCostRub, formatModelPrice, formatRub } from './pricing.js';
 import { versionedReplyMarkup, parseVersionedCallback } from './ui.js';
-import { executeGithubRequest, extractGithubToolCalls, formatRepositoryList, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, isRepositoryListRequest, listAuthenticatedUserRepositories, sanitizeAssistantText } from './github.js';
+import { executeGithubToolCalls, extractGithubToolCalls, formatRepositoryList, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, GITHUB_TOOLS, isRepositoryListRequest, listAuthenticatedUserRepositories, sanitizeAssistantText, toLegacyToolMessages } from './github.js';
 
 const MENU = { inline_keyboard: [
   [{ text: '🆕 Новый диалог', callback_data: 'new' }, { text: '🗂 Мои диалоги', callback_data: 'history:0' }],
@@ -170,63 +170,102 @@ async function withProgressHeartbeat(operation, onProgress, label, intervalMs = 
 
 async function completeWithAgent(env, model, messages, onProgress = async () => {}) {
   let promptTokens = 0, completionTokens = 0;
-  const maxToolCalls = 16, maxTurns = 24, deadline = Date.now() + 360000;
-  let toolCalls = 0, malformedRetries = 0, mustFinalize = false;
+  // Queue consumers may run for up to 15 minutes. Keep a safety margin for final
+  // Telegram/D1 writes, without imposing an arbitrary per-file or per-call ceiling.
+  const deadline = Date.now() + 10 * 60 * 1000;
+  const githubFileCache = new Map();
+  let nativeToolsEnabled = Boolean(env.GITHUB_TOKEN);
+
   const complete = async (maxTokens, label) => {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new Error('Агент превысил лимит выполнения в 6 минут. Раздели задачу на короткие шаги.');
+    if (remaining <= 0) throw new Error('Агент превысил безопасный лимит выполнения в 10 минут. Попробуй продолжить задачу отдельным сообщением.');
     return withProgressHeartbeat(() => createCompletion(env.REGCLOUD_API_KEY, {
-      model, messages, maxTokens, timeoutMs: Math.min(60000, remaining)
+      model,
+      messages,
+      maxTokens,
+      timeoutMs: Math.min(60000, remaining),
+      ...(nativeToolsEnabled ? { tools: GITHUB_TOOLS, toolChoice: 'auto' } : {})
     }), onProgress, label);
   };
-  for (let turn = 0; turn < maxTurns; turn += 1) {
-    await onProgress(turn === 0 ? '🧠 Модель анализирует запрос...' : '🧠 Анализирую результаты и продолжаю работу...');
+
+  while (Date.now() < deadline) {
+    await onProgress(promptTokens || completionTokens
+      ? '🧠 Анализирую результаты и продолжаю работу...'
+      : '🧠 Модель анализирует запрос...');
+
     const result = await complete(1800, 'Модель REG.RU формирует следующий шаг');
     promptTokens += result.usage.promptTokens;
     completionTokens += result.usage.completionTokens;
+
+    // If REG.RU rejects request-side tools or role=tool history, keep subsequent
+    // turns on the legacy transcript so the working production protocol survives.
+    if (nativeToolsEnabled && result.toolMode === 'legacy') {
+      nativeToolsEnabled = false;
+      const legacyMessages = toLegacyToolMessages(messages);
+      messages.splice(0, messages.length, ...legacyMessages);
+    }
+
+    const structuredCalls = nativeToolsEnabled && Array.isArray(result.toolCalls)
+      ? result.toolCalls
+      : [];
+    if (structuredCalls.length) {
+      messages.push({
+        role: 'assistant',
+        content: result.message?.content ?? null,
+        tool_calls: structuredCalls
+      });
+      await onProgress('🐙 GitHub: выполняю ' + structuredCalls.length + ' независимых операций...');
+      const toolResults = await withProgressHeartbeat(
+        () => executeGithubToolCalls(env.GITHUB_TOKEN, structuredCalls, {
+          fileCache: githubFileCache,
+          concurrency: 4,
+          db: env.DB
+        }),
+        onProgress,
+        'GitHub выполняет параллельные операции'
+      );
+      messages.push(...toolResults);
+      continue;
+    }
+
     const parsed = extractGithubToolCalls(result.answer);
     if (parsed.calls.length) {
       messages.push({ role: 'assistant', content: result.answer });
-      if (mustFinalize || toolCalls >= maxToolCalls) {
-        messages.push({ role: 'user', content: 'Достигнут лимит GitHub-инструментов. Подведи итог обычным текстом. Не вызывай новые инструменты.' });
-        mustFinalize = true;
-        continue;
-      }
-      for (const call of parsed.calls) {
-        if (toolCalls >= maxToolCalls) { mustFinalize = true; break; }
-        toolCalls += 1;
-        await onProgress('🐙 Выполняю действие в GitHub...');
-        let output;
-        try {
-          output = await withProgressHeartbeat(() => executeGithubRequest(env.GITHUB_TOKEN, call), onProgress, 'GitHub выполняет операцию');
-        } catch (error) {
-          output = JSON.stringify({ error: String(error?.message || error).slice(0, 1200) });
-        }
-        messages.push({ role: 'user', content: '[Результат GitHub-инструмента. Продолжай задачу, если нужны действия.]\n' + output });
+      await onProgress('🐙 GitHub: выполняю ' + parsed.calls.length + ' операций...');
+      const toolResults = await withProgressHeartbeat(
+        () => executeGithubToolCalls(env.GITHUB_TOKEN, parsed.calls, {
+          fileCache: githubFileCache,
+          concurrency: 4,
+          db: env.DB
+        }),
+        onProgress,
+        'GitHub выполняет операции'
+      );
+      for (const toolResult of toolResults) {
+        messages.push({
+          role: 'user',
+          content: '[Результат GitHub-инструмента]\n' + toolResult.content
+        });
       }
       if (parsed.malformedCount) {
-        malformedRetries += 1;
-        if (malformedRetries > 2) throw new Error('Некорректный вызов GitHub. Служебные данные не отправлены в чат.');
         messages.push({ role: 'user', content: 'Один или несколько вызовов GitHub содержали неверный JSON. Исправь формат и не повторяй выполненные действия.' });
       }
-      if (mustFinalize) messages.push({ role: 'user', content: 'Не вызывай больше GitHub API. Дай итоговый ответ обычным текстом.' });
       continue;
     }
+
     if (parsed.hasToolMarkup || parsed.malformedCount) {
-      malformedRetries += 1;
-      if (malformedRetries > 2) throw new Error('Некорректный служебный вызов GitHub. Его содержимое не отправлено.');
       messages.push({ role: 'assistant', content: result.answer });
       messages.push({ role: 'user', content: 'Исправь неполный GitHub-вызов либо дай обычный ответ без служебного протокола.' });
       continue;
     }
+
     const clean = sanitizeAssistantText(result.answer);
     if (clean) return { answer: clean, usage: { promptTokens, completionTokens } };
-    malformedRetries += 1;
-    if (malformedRetries > 2) throw new Error('Модель не смогла сформировать безопасный ответ. Служебное содержимое не отправлено.');
-    messages.push({ role: 'assistant', content: result.answer });
+    messages.push({ role: 'assistant', content: result.answer || '' });
     messages.push({ role: 'user', content: 'Верни только обычный пользовательский ответ на русском языке, без внутренних маркеров и трассировок.' });
   }
-  throw new Error('Не удалось завершить задачу за ограниченное число шагов.');
+
+  throw new Error('Агент исчерпал безопасное время выполнения в 10 минут и не успел завершить задачу.');
 }
 async function handleCallback(env, cb) {
   const chat = cb.message?.chat?.id, id = cb.from?.id;

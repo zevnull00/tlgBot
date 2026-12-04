@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCompletion, getModels } from '../src/regcloud.js';
+import { extractGithubToolCalls } from '../src/github.js';
 
 test('REG.RU completion requests have a bounded timeout signal', async () => {
   const originalFetch = globalThis.fetch;
@@ -108,17 +109,146 @@ test('caches the REG.RU model catalogue between requests', async () => {
 });
 
 
-test('preserves structured REG.RU tool_calls as a GitHub tool envelope', async () => {
+test('preserves native structured tool_calls separately from assistant text', async () => {
+  const originalFetch = globalThis.fetch;
+  let payload = null;
+  globalThis.fetch = async (_url, options) => {
+    payload = JSON.parse(options.body);
+    return new Response(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{
+        id: 'call_123',
+        type: 'function',
+        function: { name: 'github_api', arguments: '{"method":"GET","path":"/user/repos"}' }
+      }] }, finish_reason: 'tool_calls' }],
+      usage: { prompt_tokens: 3, completion_tokens: 4 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const tools = [{ type: 'function', function: { name: 'github_api', parameters: { type: 'object' } } }];
+    const result = await createCompletion('api-key', {
+      model: 'test-model',
+      messages: [{ role: 'user', content: 'list repos' }],
+      tools
+    });
+    assert.deepEqual(payload.tools, tools);
+    assert.equal(payload.tool_choice, 'auto');
+    assert.equal(result.toolCalls[0].id, 'call_123');
+    assert.equal(result.message.role, 'assistant');
+    assert.equal(result.answer, '');
+    assert.equal(result.toolMode, 'native');
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('falls back to the XML protocol when REG.RU rejects request-side tools', async () => {
+  const originalFetch = globalThis.fetch;
+  const payloads = [];
+  globalThis.fetch = async (_url, options) => {
+    payloads.push(JSON.parse(options.body));
+    if (payloads.length === 1) {
+      return new Response(JSON.stringify({ error: { message: 'Unknown parameter: tools' } }), {
+        status: 400, headers: { 'content-type': 'application/json' }
+      });
+    }
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: 'Обычный ответ из fallback.' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 4, completion_tokens: 5 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  try {
+    const result = await createCompletion('api-key', {
+      model: 'test-model',
+      messages: [{ role: 'user', content: 'list repos' }],
+      tools: [{ type: 'function', function: { name: 'github_api', parameters: { type: 'object' } } }]
+    });
+    assert.equal(payloads.length, 2);
+    assert.ok(payloads[0].tools);
+    assert.equal(payloads[1].tools, undefined);
+    assert.equal(payloads[1].tool_choice, undefined);
+    assert.equal(result.toolMode, 'legacy');
+    assert.equal(result.answer, 'Обычный ответ из fallback.');
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('converts unsupported native tool history to the XML fallback transcript', async () => {
+  const originalFetch = globalThis.fetch;
+  const payloads = [];
+  globalThis.fetch = async (_url, options) => {
+    payloads.push(JSON.parse(options.body));
+    if (payloads.length === 1) {
+      return new Response(JSON.stringify({ error: { message: 'messages[1].role tool is unsupported' } }), {
+        status: 422, headers: { 'content-type': 'application/json' }
+      });
+    }
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: 'fallback response' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const transcript = [
+    { role: 'user', content: 'исправь код' },
+    { role: 'assistant', content: null, tool_calls: [{
+      id: 'call_1', type: 'function',
+      function: { name: 'github_api', arguments: '{"method":"GET","path":"/user/repos"}' }
+    }] },
+    { role: 'tool', tool_call_id: 'call_1', name: 'github_api', content: '{"status":200}' }
+  ];
+  try {
+    const result = await createCompletion('api-key', {
+      model: 'test-model', messages: transcript,
+      tools: [{ type: 'function', function: { name: 'github_api', parameters: { type: 'object' } } }]
+    });
+    assert.equal(payloads.length, 2);
+    assert.ok(payloads[1].messages[1].content.includes('<github_tool_call>'));
+    assert.equal(payloads[1].messages[1].role, 'assistant');
+    assert.equal(payloads[1].messages[2].role, 'user');
+    assert.match(payloads[1].messages[2].content, /Результат GitHub-инструмента/);
+    assert.equal(result.toolMode, 'legacy');
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+
+test('legacy provider tool_calls are serialized into parseable XML with real line breaks', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({
     choices: [{ message: { content: null, tool_calls: [{
-      type: 'function', function: { name: 'github_api', arguments: '{"method":"GET","path":"/user/repos"}' }
+      id: 'legacy_call',
+      type: 'function',
+      function: { name: 'github_api', arguments: '{"method":"GET","path":"/user/repos"}' }
     }] }, finish_reason: 'tool_calls' }],
-    usage: { prompt_tokens: 3, completion_tokens: 4 }
+    usage: { prompt_tokens: 2, completion_tokens: 2 }
   }), { status: 200, headers: { 'content-type': 'application/json' } });
   try {
-    const result = await createCompletion('api-key', { model: 'test-model', messages: [{ role: 'user', content: 'list repos' }] });
-    assert.match(result.answer, /<github_tool_call>/);
-    assert.ok(result.answer.includes('"path":"/user/repos"'));
+    const result = await createCompletion('api-key', {
+      model: 'test-model',
+      messages: [{ role: 'user', content: 'list repos' }]
+    });
+    const parsed = extractGithubToolCalls(result.answer);
+    assert.equal(parsed.calls.length, 1);
+    assert.equal(parsed.calls[0].path, '/user/repos');
+    assert.equal(parsed.malformedCount, 0);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+
+test('serializes named batch tools into the legacy XML fallback envelope', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: null, tool_calls: [{
+      id: 'batch_call',
+      type: 'function',
+      function: {
+        name: 'github_read_files',
+        arguments: JSON.stringify({ repository: 'owner/repo', paths: ['README.md', 'src/index.js'] })
+      }
+    }] }, finish_reason: 'tool_calls' }],
+    usage: { prompt_tokens: 2, completion_tokens: 2 }
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  try {
+    const result = await createCompletion('api-key', { model: 'test-model', messages: [{ role: 'user', content: 'read files' }] });
+    const parsed = extractGithubToolCalls(result.answer);
+    assert.equal(parsed.calls.length, 1);
+    assert.equal(parsed.calls[0].tool, 'github_read_files');
+    assert.deepEqual(parsed.calls[0].arguments.paths, ['README.md', 'src/index.js']);
+    assert.equal(parsed.malformedCount, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
