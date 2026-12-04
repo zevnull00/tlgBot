@@ -46,17 +46,22 @@ function extractAssistantText(data) {
   const choice = data?.choices?.[0];
   const message = choice?.message;
   const content = message?.content ?? choice?.text ?? data?.output_text ?? '';
+  let answer = '';
 
-  if (typeof content === 'string') return content.trim();
-  if (Array.isArray(content)) {
-    return content.map((part) => {
+  if (typeof content === 'string') {
+    answer = content.trim();
+  } else if (Array.isArray(content)) {
+    answer = content.map((part) => {
       if (typeof part === 'string') return part;
       if (typeof part?.text === 'string') return part.text;
       if (typeof part?.content === 'string') return part.content;
       return '';
     }).filter(Boolean).join('\n').trim();
+  } else if (typeof content?.text === 'string') {
+    answer = content.text.trim();
   }
-  if (typeof content?.text === 'string') return content.text.trim();
+
+  if (answer) return answer;
   if (typeof message?.refusal === 'string' && message.refusal.trim()) return message.refusal.trim();
   return '';
 }
@@ -84,6 +89,7 @@ export async function createCompletion(apiKey, {
   timeoutMs = 60000
 }) {
   let lastData = null;
+  const startedAt = Date.now();
 
   // Provider occasionally returns an empty assistant content field; retry once
   // with an explicit instruction instead of failing the whole Telegram update.
@@ -107,7 +113,7 @@ export async function createCompletion(apiKey, {
         temperature: attempt === 0 ? temperature : Math.min(temperature, 0.2),
         stream: false,
       }),
-    }, timeoutMs);
+    }, Math.max(1000, timeoutMs - (Date.now() - startedAt)));
 
     const answer = extractAssistantText(lastData);
     if (answer) {
