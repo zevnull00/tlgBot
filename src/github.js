@@ -28,8 +28,11 @@ export function parseGithubToolCall(content) {
   }
 }
 
+const GITHUB_USER_AGENT = 'REG.AI-Telegram-Bot/1.0';
+
 export async function executeGithubRequest(token, input) {
-  if (!token) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
+  const normalizedToken = String(token || '').trim();
+  if (!normalizedToken) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
   const method = String(input?.method || 'GET').toUpperCase();
   if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     throw new Error('Неподдерживаемый HTTP-метод GitHub API.');
@@ -43,7 +46,8 @@ export async function executeGithubRequest(token, input) {
   const options = {
     method,
     headers: {
-      authorization: 'Bearer ' + token,
+      authorization: 'Bearer ' + normalizedToken,
+      'user-agent': GITHUB_USER_AGENT,
       accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       'content-type': 'application/json'
@@ -140,6 +144,7 @@ export async function getGithubConnectionStatus(token) {
     method: 'GET',
     headers: {
       authorization: 'Bearer ' + normalizedToken,
+      'user-agent': GITHUB_USER_AGENT,
       accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28'
     },

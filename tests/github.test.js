@@ -35,9 +35,10 @@ test('sends authenticated GitHub requests and reports pagination', async () => {
     });
   };
   try {
-    const output = JSON.parse(await executeGithubRequest('test-token', { method: 'GET', path: '/user/repos?per_page=1' }));
+    const output = JSON.parse(await executeGithubRequest(' test-token\n', { method: 'GET', path: '/user/repos?per_page=1' }));
     assert.equal(requestUrl, 'https://api.github.com/user/repos?per_page=1');
     assert.equal(requestOptions.headers.authorization, 'Bearer test-token');
+    assert.equal(requestOptions.headers['user-agent'], 'REG.AI-Telegram-Bot/1.0');
     assert.equal(output.status, 200);
     assert.deepEqual(output.data, [{ id: 1 }]);
     assert.equal(output.token_scopes, 'repo, workflow, delete_repo');
@@ -53,6 +54,7 @@ test('checks the GitHub token and returns only account login and scopes', async 
   globalThis.fetch = async (url, options) => {
     assert.equal(String(url), 'https://api.github.com/user');
     assert.equal(options.headers.authorization, 'Bearer ghp_status_token');
+    assert.equal(options.headers['user-agent'], 'REG.AI-Telegram-Bot/1.0');
     return new Response(JSON.stringify({ login: 'example-user', email: 'private@example.com' }), {
       status: 200,
       headers: { 'content-type': 'application/json', 'x-oauth-scopes': 'repo, workflow', 'x-ratelimit-remaining': '4999', 'x-github-request-id': 'ABC123' }
