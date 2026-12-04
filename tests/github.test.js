@@ -197,7 +197,7 @@ test('large GitHub API responses remain valid JSON when shortened', async () => 
     const output = JSON.parse(await executeGithubRequest('token', { method: 'GET', path: '/search/repositories?q=test' }));
     assert.equal(output.truncated, true);
     assert.ok(output.data_excerpt.length > 1000);
-    assert.match(output.hint, /сокращён безопасно/);
+    assert.match(output.hint, /безопасно сокращён/);
   } finally {
     globalThis.fetch = originalFetch;
   }
