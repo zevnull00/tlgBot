@@ -137,9 +137,9 @@ test('sendText splits long formatted answers into valid balanced HTML messages',
     assert.ok(payloads[0].text.startsWith('<b>Начало</b>'));
     assert.ok(payloads.at(-1).text.endsWith('<b>конец</b>'));
     for (const item of payloads) {
-      assert.equal((item.text.match(/<b>/g) || []).length, (item.text.match(/<\\/b>/g) || []).length);
+      assert.equal(item.text.split('<b>').length, item.text.split('</b>').length);
     }
-    assert.ok(payloads.map(item => item.text.replace(/<\\/?b>/g, '')).join('').includes('текст🙂'));
+    assert.ok(payloads.map(item => item.text.split('<b>').join('').split('</b>').join('')).join('').includes('текст🙂'));
   } finally {
     globalThis.fetch = originalFetch;
   }
