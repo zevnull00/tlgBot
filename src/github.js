@@ -14,12 +14,12 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
   '</github_tool_call>',
   'Допустимые method: GET, POST, PUT, PATCH, DELETE. path — путь API относительно https://api.github.com, обязательно начинается с /. body — JSON-объект для POST/PUT/PATCH, если нужен.',
   'После получения результата продолжай работу: проверяй результаты и выполняй следующие необходимые действия. Не утверждай, что действие выполнено, пока API не подтвердил успех.',
-  'Для первичного аудита репозитория сначала один раз получи GET /repos/{owner}/{repo}/git/trees/{branch}?recursive=1 и изучи имена и размеры файлов. Затем читай README, package/config, entrypoint и только связанные с задачей модули. Не перечитывай уже полученные файлы и диапазоны.',
+  'Для первичного аудита репозитория сначала вызови github_index_repository с repository и ref. Он возвращает структуру файлов и кэширует её в D1 по commit SHA; повторное исследование неизменившегося commit не загружает Git Tree заново. Затем выбери релевантные пути и вызови github_read_files одним пакетом. Не читай весь репозиторий без необходимости.',
   'Для чтения исходников предпочитай github_read_files: передавай несколько путей и branch или commit SHA. Worker разрешает ветку в commit SHA, кэширует содержимое небольших файлов в D1 между задачами и использует ключ repo+commit SHA+path, поэтому при неизменном commit повторное скачивание не требуется. Большие файлы читай диапазонами start_line/end_line; внутри одной задачи диапазоны используют общий raw cache.',
   'Когда доступны несколько независимых GitHub-запросов, вызывай их в одном ответе параллельно. Не делай параллельными зависимые операции: сначала дождись результата создания ветки/коммита, прежде чем использовать его SHA.',
   'Для пакетного чтения нескольких исходников в одном шаге используй github_read_files: передай repository, ref и массив paths. Он параллельно загрузит файлы и вернёт содержимое с диапазонами строк.',
   'Для пакетной записи нескольких файлов одним коммитом используй github_commit_files: передай repository, base_branch, branch_name, commit_message, files и pull_request. Если github_read_files вернул commit_sha, передай его как base_sha, чтобы запись была основана на том же снимке и не перезаписывала незамеченные изменения из более нового commit. Инструмент создаёт Git tree/commit/ref и при необходимости Pull Request; не создавай отдельный Contents API commit на каждый файл.',
-  'Если провайдер не поддерживает нативные инструменты, XML fallback тоже поддерживает пакетные вызовы: <github_tool_call>{"tool":"github_read_files","arguments":{"repository":"owner/repo","paths":["README.md","src/index.js"]}}</github_tool_call> или github_commit_files с аналогичным объектом arguments. Для обычного REST-вызова используй method/path.',
+  'Если провайдер не поддерживает нативные инструменты, XML fallback тоже поддерживает пакетные вызовы: <github_tool_call>{"tool":"github_index_repository","arguments":{"repository":"owner/repo","ref":"main"}}</github_tool_call>, github_read_files и github_commit_files с аналогичным объектом arguments. Для обычного REST-вызова используй method/path.',
   'Для изменения файлов сначала изучи необходимые файлы, затем используй отдельную ветку и создавай Pull Request. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
   'Для Actions используй /repos/{owner}/{repo}/actions/runs и связанные endpoints.',
   'Не удаляй репозитории, ветки, GitHub Secrets и не меняй настройки безопасности или права доступа без прямого указания пользователя. Не выводи токены, секреты и заголовки авторизации. Не проси пользователя присылать токен.',
@@ -41,7 +41,7 @@ export function extractGithubToolCalls(content) {
       const value = JSON.parse(payload);
       const apiCall = typeof value?.path === 'string' && value.path.startsWith('/')
         && (value.method === undefined || typeof value.method === 'string');
-      const namedToolCall = ['github_read_files', 'github_commit_files'].includes(value?.tool)
+      const namedToolCall = ['github_index_repository', 'github_read_files', 'github_commit_files'].includes(value?.tool)
         && value.arguments && typeof value.arguments === 'object' && !Array.isArray(value.arguments);
       if (value && typeof value === 'object' && !Array.isArray(value) && (apiCall || namedToolCall)) calls.push(value);
     } catch {}
@@ -196,12 +196,13 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
     ...(nextMatch ? { next_page: new URL(nextMatch[1]).pathname + new URL(nextMatch[1]).search } : {})
   };
   let output = JSON.stringify(result);
-  if (output.length > MAX_RESPONSE_CHARS) {
+  const responseLimit = Math.max(MAX_RESPONSE_CHARS, Math.min(1000000, Number(input.response_limit) || MAX_RESPONSE_CHARS));
+  if (output.length > responseLimit) {
     const serializedData = JSON.stringify(payload);
     output = JSON.stringify({
       status: responseData.status,
       truncated: true,
-      data_excerpt: serializedData.slice(0, MAX_RESPONSE_CHARS - 600),
+      data_excerpt: serializedData.slice(0, responseLimit - 600),
       ...(result.next_page ? { next_page: result.next_page } : {}),
       hint: 'Ответ безопасно сокращён. Запроси конкретный ресурс, файл или диапазон строк.'
     });
@@ -403,6 +404,84 @@ function validateRepositoryName(repository) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)) throw new Error('repository должен иметь формат owner/name.');
   return value;
 }
+async function resolveGithubCommitSha(token, repository, ref, fileCache = new Map(), db = null) {
+  const value = String(ref || 'main').trim();
+  if (/^[0-9a-f]{40}$/i.test(value)) return value;
+  if (!db) return value;
+  const cacheKey = 'github-ref:' + repository + ':' + value;
+  const cached = fileCache.get(cacheKey);
+  if (cached) return cached;
+  const refData = parseGithubToolOutput(await executeGithubRequest(token, {
+    method: 'GET',
+    path: '/repos/' + repository + '/git/ref/heads/' + encodeGithubPath(value)
+  }, fileCache));
+  const sha = refData?.object?.sha;
+  if (!sha) throw new Error('GitHub не вернул commit SHA для ветки ' + value + '.');
+  fileCache.set(cacheKey, sha);
+  return sha;
+}
+
+export async function executeGithubIndexRepository(token, args, fileCache = new Map(), db = null) {
+  const repository = validateRepositoryName(args?.repository);
+  const refName = String(args?.ref || 'main').trim();
+  if (!refName || refName.length > 255) throw new Error('Укажи корректную ветку или commit SHA.');
+  const commitSha = await resolveGithubCommitSha(token, repository, refName, fileCache, db);
+
+  if (db && typeof db.prepare === 'function') {
+    try {
+      const cached = await db.prepare(
+        "SELECT tree_sha, tree_json, file_count, tree_truncated FROM github_repo_index WHERE repository = ? AND ref_name = ? AND commit_sha = ? AND indexed_at >= datetime('now', '-14 days')"
+      ).bind(repository, refName, commitSha).first();
+      if (cached?.tree_json) {
+        const entries = JSON.parse(cached.tree_json);
+        return JSON.stringify({
+          repository, ref: refName, commit_sha: commitSha,
+          tree_sha: cached.tree_sha, file_count: Number(cached.file_count || entries.length),
+          tree_truncated: Boolean(cached.tree_truncated), cached: true,
+          files: entries.slice(0, 120)
+        });
+      }
+    } catch (error) {
+      console.warn('GitHub repository index read failed:', error?.message || error);
+    }
+  }
+
+  const commit = parseGithubToolOutput(await executeGithubRequest(token, {
+    method: 'GET', path: '/repos/' + repository + '/git/commits/' + encodeURIComponent(commitSha)
+  }, fileCache));
+  const treeSha = commit?.tree?.sha;
+  if (!treeSha) throw new Error('GitHub не вернул tree SHA для commit ' + commitSha + '.');
+  const tree = parseGithubToolOutput(await executeGithubRequest(token, {
+    method: 'GET',
+    path: '/repos/' + repository + '/git/trees/' + encodeURIComponent(treeSha) + '?recursive=1',
+    response_limit: 1000000
+  }, fileCache));
+  const entries = Array.isArray(tree?.tree) ? tree.tree
+    .filter(entry => entry && entry.type === 'blob')
+    .map(entry => ({
+      path: String(entry.path || ''),
+      sha: String(entry.sha || ''),
+      size: Number(entry.size || 0)
+    }))
+    .filter(entry => entry.path && entry.sha) : [];
+  const treeJson = JSON.stringify(entries);
+  if (db && typeof db.prepare === 'function' && new TextEncoder().encode(treeJson).byteLength <= 80000) {
+    try {
+      await db.prepare(
+        'INSERT OR REPLACE INTO github_repo_index (repository, ref_name, commit_sha, tree_sha, tree_json, file_count, tree_truncated, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)'
+      ).bind(repository, refName, commitSha, treeSha, treeJson, entries.length, tree?.truncated ? 1 : 0).run();
+      await db.prepare("DELETE FROM github_repo_index WHERE indexed_at < datetime('now', '-14 days')").run();
+    } catch (error) {
+      console.warn('GitHub repository index write failed:', error?.message || error);
+    }
+  }
+  return JSON.stringify({
+    repository, ref: refName, commit_sha: commitSha, tree_sha: treeSha,
+    file_count: entries.length, tree_truncated: Boolean(tree?.truncated),
+    cached: false, files: entries.slice(0, 120)
+  });
+}
+
 export async function executeGithubReadFiles(token, args, fileCache = new Map(), db = null) {
   const repository = validateRepositoryName(args?.repository);
   const requestedRef = String(args?.ref || 'main').trim();
@@ -419,20 +498,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
     throw new Error('Пути файлов должны быть относительными путями внутри репозитория.');
   }
 
-  let commitSha = requestedRef;
-  if (db && !/^[0-9a-f]{40}$/i.test(requestedRef)) {
-    const refCacheKey = 'github-ref:' + repository + ':' + requestedRef;
-    commitSha = fileCache.get(refCacheKey);
-    if (!commitSha) {
-      const refData = parseGithubToolOutput(await executeGithubRequest(token, {
-        method: 'GET',
-        path: '/repos/' + repository + '/git/ref/heads/' + encodeGithubPath(requestedRef)
-      }, fileCache));
-      commitSha = refData?.object?.sha;
-      if (!commitSha) throw new Error('GitHub не вернул commit SHA для ветки ' + requestedRef + '.');
-      fileCache.set(refCacheKey, commitSha);
-    }
-  }
+  const commitSha = await resolveGithubCommitSha(token, repository, requestedRef, fileCache, db);
 
   const cachedByPath = new Map();
   if (db && typeof db.prepare === 'function') {
@@ -625,7 +691,8 @@ export async function executeGithubToolCalls(token, calls, {
         const rawArgs = fn.arguments ?? call.arguments ?? call.args ?? '{}';
         const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs;
         const toolName = fn.name || call.name || call.tool || 'github_api';
-        if (toolName === 'github_read_files') output = await executeGithubReadFiles(token, args, fileCache, db);
+        if (toolName === 'github_index_repository') output = await executeGithubIndexRepository(token, args, fileCache, db);
+        else if (toolName === 'github_read_files') output = await executeGithubReadFiles(token, args, fileCache, db);
         else if (toolName === 'github_commit_files') output = await executeGithubCommitFiles(token, args);
         else output = await executeGithubRequest(token, args, fileCache);
       } catch (error) {
@@ -680,6 +747,21 @@ export const GITHUB_TOOLS = [
           body: { type: 'object', description: 'JSON-тело запроса.' }
         },
         required: ['method', 'path'], additionalProperties: false
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'github_index_repository',
+      description: 'Получить структуру файлов репозитория для выбранной ветки и сохранить индекс в D1 по immutable commit SHA. Используй первым шагом исследования; повторный вызов для неизменившегося commit использует кэш.',
+      parameters: {
+        type: 'object',
+        properties: {
+          repository: { type: 'string', description: 'owner/name' },
+          ref: { type: 'string', description: 'Ветка или полный commit SHA; по умолчанию main.' }
+        },
+        required: ['repository'], additionalProperties: false
       }
     }
   },

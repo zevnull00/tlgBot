@@ -41,15 +41,18 @@ A persistent repository index is a separate capability, not just an in-memory ca
 5. Persist task plan, conversation snapshot, completed tool-call IDs/results, and progress transitions
    so a queue retry resumes at the last successful checkpoint rather than repeating mutations.
 
-Initial durable source cache is now implemented in D1:
-- `github_read_files` resolves a branch to its immutable commit SHA when D1 is available.
-- Small raw source files are cached by repository + commit SHA + path, so a later task can reuse the same
-  bytes without downloading them again. A branch moving to a new commit naturally produces a cache miss.
-- Cache entries are pruned after 14 days; files larger than 80 KB are kept only in the task-local cache.
-- Batch reads return the resolved commit SHA so later operations can pin the same repository snapshot.
+Initial durable repository context is now implemented in D1:
+- `github_index_repository` resolves the branch to an immutable commit SHA, retrieves the recursive Git Tree,
+  and caches compact path/size/blob-SHA metadata by repository + ref + commit SHA.
+- Repeating the index request for an unchanged commit reuses the cached tree metadata instead of downloading
+  the tree again. The tree cache is used only when its compact JSON fits the 80 KB D1 cache budget.
+- `github_read_files` resolves the same commit SHA and caches raw source files by repository + commit SHA + path.
+  A branch moving to a new commit naturally produces a cache miss.
+- Cache entries older than 14 days are ignored/pruned; files larger than 80 KB are kept only in task-local cache.
+- Batch reads return the resolved commit SHA; `github_commit_files` can pin writes to that exact snapshot.
 
 Still to implement:
-- Persist the repository tree/path index and refresh it incrementally from GitHub compare data.
+- Refresh the repository index incrementally from GitHub compare data instead of rebuilding it after a commit changes.
 - Use R2 for large immutable file blobs or repository archives if real repository sizes justify it.
 - Persist task plans and completed tool-call checkpoints so queue retries resume safely.
 
