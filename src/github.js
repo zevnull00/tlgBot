@@ -19,7 +19,7 @@ export const GITHUB_AGENT_INSTRUCTIONS = [
   'Когда доступны несколько независимых GitHub-запросов, вызывай их в одном ответе параллельно. Не делай параллельными зависимые операции: сначала дождись результата создания ветки/коммита, прежде чем использовать его SHA.',
   'Для пакетного чтения нескольких исходников в одном шаге используй github_read_files: передай repository, ref и массив paths. Он параллельно загрузит файлы и вернёт содержимое с диапазонами строк.',
   'Для пакетной записи нескольких файлов одним коммитом используй github_commit_files: передай repository, base_branch, branch_name, commit_message, files и pull_request. Инструмент создаёт Git tree/commit/ref и при необходимости Pull Request; не создавай отдельный Contents API commit на каждый файл.',
-  'Если провайдер не поддерживает нативные инструменты и используется XML fallback, работай через github_api и Git Data API вручную.',
+  'Если провайдер не поддерживает нативные инструменты, XML fallback тоже поддерживает пакетные вызовы: <github_tool_call>{"tool":"github_read_files","arguments":{"repository":"owner/repo","paths":["README.md","src/index.js"]}}</github_tool_call> или github_commit_files с аналогичным объектом arguments. Для обычного REST-вызова используй method/path.',
   'Для изменения файлов сначала изучи необходимые файлы, затем используй отдельную ветку и создавай Pull Request. Для поиска репозиториев используй GET /user/repos или GET /search/repositories?q=...',
   'Для Actions используй /repos/{owner}/{repo}/actions/runs и связанные endpoints.',
   'Не удаляй репозитории, ветки, GitHub Secrets и не меняй настройки безопасности или права доступа без прямого указания пользователя. Не выводи токены, секреты и заголовки авторизации. Не проси пользователя присылать токен.',
@@ -39,9 +39,11 @@ export function extractGithubToolCalls(content) {
     const payload = String(match[1] || '').trim().replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/i, '');
     try {
       const value = JSON.parse(payload);
-      if (value && typeof value === 'object' && !Array.isArray(value)
-        && typeof value.path === 'string' && value.path.startsWith('/')
-        && (value.method === undefined || typeof value.method === 'string')) calls.push(value);
+      const apiCall = typeof value?.path === 'string' && value.path.startsWith('/')
+        && (value.method === undefined || typeof value.method === 'string');
+      const namedToolCall = ['github_read_files', 'github_commit_files'].includes(value?.tool)
+        && value.arguments && typeof value.arguments === 'object' && !Array.isArray(value.arguments);
+      if (value && typeof value === 'object' && !Array.isArray(value) && (apiCall || namedToolCall)) calls.push(value);
     } catch {}
   }
   const openers = (normalized.match(/<github_tool_call>/gi) || []).length;
@@ -529,10 +531,11 @@ export async function executeGithubToolCalls(token, calls, {
       const fn = call.function || {};
       let output;
       try {
-        const rawArgs = fn.arguments ?? call.arguments ?? '{}';
+        const rawArgs = fn.arguments ?? call.arguments ?? call.args ?? '{}';
         const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs;
-        if (fn.name === 'github_read_files') output = await executeGithubReadFiles(token, args, fileCache);
-        else if (fn.name === 'github_commit_files') output = await executeGithubCommitFiles(token, args);
+        const toolName = fn.name || call.name || call.tool || 'github_api';
+        if (toolName === 'github_read_files') output = await executeGithubReadFiles(token, args, fileCache);
+        else if (toolName === 'github_commit_files') output = await executeGithubCommitFiles(token, args);
         else output = await executeGithubRequest(token, args, fileCache);
       } catch (error) {
         output = JSON.stringify({ error: String(error?.message || error).slice(0, 1200) });
@@ -540,7 +543,7 @@ export async function executeGithubToolCalls(token, calls, {
       results[index] = {
         role: 'tool',
         tool_call_id: String(call.id || ('github-' + (index + 1))),
-        name: String(fn.name || call.name || 'github_api'),
+        name: String(fn.name || call.name || call.tool || 'github_api'),
         content: String(output)
       };
     }

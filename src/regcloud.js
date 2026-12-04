@@ -75,7 +75,12 @@ function extractAssistantText(data, { includeToolCalls = true } = {}) {
   if (includeToolCalls) {
     for (const call of (Array.isArray(message?.tool_calls) ? message.tool_calls : [])) {
       const args = call?.function?.arguments ?? call?.arguments ?? '';
-      const payload = typeof args === 'string' ? args.trim() : JSON.stringify(args);
+      const tool = call?.function?.name || call?.name || 'github_api';
+      let parsedArgs = args;
+      if (typeof args === 'string') { try { parsedArgs = JSON.parse(args); } catch {} }
+      const payload = tool === 'github_api'
+        ? (typeof args === 'string' ? args.trim() : JSON.stringify(args))
+        : JSON.stringify({ tool, arguments: parsedArgs });
       if (payload) parts.push('<github_tool_call>\n' + payload + '\n</github_tool_call>');
     }
     if (message?.function_call?.arguments) {
@@ -116,7 +121,12 @@ function legacyToolMessages(messages) {
     if (message?.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
       const blocks = message.tool_calls.map(call => {
         const rawArgs = call?.function?.arguments ?? call?.arguments ?? '{}';
-        const payload = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs);
+        let args = rawArgs;
+        if (typeof rawArgs === 'string') { try { args = JSON.parse(rawArgs); } catch {} }
+        const tool = call?.function?.name || call?.name || 'github_api';
+        const payload = tool === 'github_api'
+          ? (typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs))
+          : JSON.stringify({ tool, arguments: args });
         return '<github_tool_call>\n' + String(payload || '{}') + '\n</github_tool_call>';
       });
       const content = [message.content, ...blocks].filter(value => typeof value === 'string' && value.trim()).join('\n');

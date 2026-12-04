@@ -228,3 +228,27 @@ test('legacy provider tool_calls are serialized into parseable XML with real lin
     assert.equal(parsed.malformedCount, 0);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+
+test('serializes named batch tools into the legacy XML fallback envelope', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: null, tool_calls: [{
+      id: 'batch_call',
+      type: 'function',
+      function: {
+        name: 'github_read_files',
+        arguments: JSON.stringify({ repository: 'owner/repo', paths: ['README.md', 'src/index.js'] })
+      }
+    }] }, finish_reason: 'tool_calls' }],
+    usage: { prompt_tokens: 2, completion_tokens: 2 }
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  try {
+    const result = await createCompletion('api-key', { model: 'test-model', messages: [{ role: 'user', content: 'read files' }] });
+    const parsed = extractGithubToolCalls(result.answer);
+    assert.equal(parsed.calls.length, 1);
+    assert.equal(parsed.calls[0].tool, 'github_read_files');
+    assert.deepEqual(parsed.calls[0].arguments.paths, ['README.md', 'src/index.js']);
+    assert.equal(parsed.malformedCount, 0);
+  } finally { globalThis.fetch = originalFetch; }
+});
