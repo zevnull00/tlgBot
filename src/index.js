@@ -1,4 +1,4 @@
-import { answerCallback, downloadTelegramFile, sendText, sendTyping } from './telegram.js';
+import { answerCallback, downloadTelegramFile, editText, sendText, sendTyping } from './telegram.js';
 import { createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { executeGithubRequest, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, parseGithubToolCall } from './github.js';
