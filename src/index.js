@@ -1,6 +1,7 @@
 import { answerCallback, downloadTelegramFile, editText, sendText, sendTyping } from './telegram.js';
 import { createCompletion, getModels } from './regcloud.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
+import { estimateCostRub, formatModelPrice, formatRub } from './pricing.js';
 import { executeGithubRequest, formatRepositoryList, getGithubConnectionStatus, GITHUB_AGENT_INSTRUCTIONS, isRepositoryListRequest, listAuthenticatedUserRepositories, parseGithubToolCall } from './github.js';
 
 const MENU = { inline_keyboard: [
@@ -47,7 +48,7 @@ async function showModels(env, chat, page = 0) {
   const models = await getModels(env.REGCLOUD_API_KEY), size = 8;
   const pages = Math.max(1, Math.ceil(models.length / size)), p = Math.min(Math.max(0, Number(page) || 0), pages - 1);
   const start = p * size;
-  const rows = models.slice(start, start + size).map((m, i) => [{ text: String(m.name || m.id).slice(0, 60), callback_data: 'model:' + (start + i) }]);
+  const rows = models.slice(start, start + size).map((m, i) => [{ text: (String(m.name || m.id) + ' · ' + (formatModelPrice(m).replace(' за 1 млн токенов', ''))).slice(0, 60), callback_data: 'model:' + (start + i) }]);
   const nav = [];
   if (p > 0) nav.push({ text: '⬅️', callback_data: 'models:' + (p - 1) });
   if (p < pages - 1) nav.push({ text: '➡️', callback_data: 'models:' + (p + 1) });
@@ -59,7 +60,7 @@ async function showUsage(env, chat, user) {
   const input = Number(user.prompt_tokens || 0), output = Number(user.completion_tokens || 0);
   const text = '💳 Статистика бота\n\nЗапросов: ' + Number(user.request_count || 0) +
     '\nВходящие токены: ' + input + '\nИсходящие токены: ' + output + '\nВсего токенов: ' + (input + output) +
-    '\n\nЭто статистика запросов бота, а не денежный остаток. Публичный API REG.RU не документирует метод чтения текущего баланса.';
+    '\nПримерные расходы: ' + formatRub(user.estimated_cost_rub || 0) + '\n\nРасходы рассчитаны по тарифам из каталога REG.RU и фактическим токенам ответов. Это оценка, а не данные биллинга или денежный остаток.';
   await sendText(env.TELEGRAM_BOT_TOKEN, chat, text, { reply_markup: { inline_keyboard: [
     [{ text: 'Открыть REG.RU AI Models', url: 'https://cloud.reg.ru/panel/ai-models' }],
     [{ text: '↩️ Меню', callback_data: 'menu' }]
@@ -244,7 +245,7 @@ async function handleCallback(env, cb) {
     await env.DB.prepare('UPDATE users SET selected_model = ? WHERE telegram_user_id = ?').bind(model.id, user.telegram_user_id).run();
     if (user.active_conversation_id) await env.DB.prepare('UPDATE conversations SET model_id = ? WHERE id = ? AND telegram_user_id = ?')
       .bind(model.id, user.active_conversation_id, user.telegram_user_id).run();
-    return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Выбрана модель:\n' + model.id, { reply_markup: MENU });
+    return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Выбрана модель:\n' + (model.name || model.id) + '\n' + model.id + '\n' + formatModelPrice(model) + '\n\nСтоимость каждого ответа будет оцениваться по фактическому числу токенов.', { reply_markup: MENU });
   }
   if (data.startsWith('history:')) return showHistory(env, chat, user, Number(data.split(':')[1]));
   if (data.startsWith('deleteconfirm:')) return deleteConversation(env, chat, user, data.slice('deleteconfirm:'.length));
@@ -347,17 +348,20 @@ async function replyToUser(env, user, chat, msg) {
       );
     }
 
-    await env.DB.prepare('INSERT INTO messages (conversation_id, role, content, prompt_tokens, completion_tokens) VALUES (?, ?, ?, ?, ?)')
-      .bind(conversation.id, 'assistant', answer.answer, answer.usage.promptTokens, answer.usage.completionTokens).run();
-    await env.DB.prepare('UPDATE users SET prompt_tokens = prompt_tokens + ?, completion_tokens = completion_tokens + ?, request_count = request_count + 1 WHERE telegram_user_id = ?')
-      .bind(answer.usage.promptTokens, answer.usage.completionTokens, user.telegram_user_id).run();
+    const billedModel = answer.model === 'GitHub REST API' ? null : (conversation.model_id || user.selected_model);
+    const estimatedCost = billedModel ? estimateCostRub(billedModel, answer.usage.promptTokens, answer.usage.completionTokens) : 0;
+    await env.DB.prepare('INSERT INTO messages (conversation_id, role, content, prompt_tokens, completion_tokens, estimated_cost_rub) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(conversation.id, 'assistant', answer.answer, answer.usage.promptTokens, answer.usage.completionTokens, estimatedCost || 0).run();
+    await env.DB.prepare('UPDATE users SET prompt_tokens = prompt_tokens + ?, completion_tokens = completion_tokens + ?, request_count = request_count + 1, estimated_cost_rub = estimated_cost_rub + ? WHERE telegram_user_id = ?')
+      .bind(answer.usage.promptTokens, answer.usage.completionTokens, estimatedCost || 0, user.telegram_user_id).run();
 
     const title = content.replace(/\s+/g, ' ').slice(0, 64) || 'Новый диалог';
     await env.DB.prepare('UPDATE conversations SET title = CASE WHEN title = ? THEN ? ELSE title END, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
       .bind('Новый диалог', title, conversation.id).run();
 
     await sendText(env.TELEGRAM_BOT_TOKEN, chat, answer.answer + '\n\n— ' + (answer.model || conversation.model_id || user.selected_model || 'REG.RU AI') +
-      '\nТокены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens, { reply_markup: MENU });
+      '\nТокены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens +
+      '\nПримерная стоимость: ' + (estimatedCost === null ? 'тариф модели не найден' : formatRub(estimatedCost)), { reply_markup: MENU });
     answerSent = true;
     await setStatus('✅ Готово. Ответ отправлен.', { reply_markup: MENU })
       .catch(error => console.warn('Telegram completion status update failed:', error?.message || error));
