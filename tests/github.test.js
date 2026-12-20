@@ -218,8 +218,10 @@ test('compacts GitHub REST objects and returns valid JSON without model-controll
     assert.equal(output.data.owner, 'owner');
     assert.equal(output.data.user, 'contributor');
     assert.equal(output.data.empty, undefined);
-    assert.equal(output.data.items.length, 2000);
-    assert.equal(output.data.items[0].html_url, 'https://github.com/o/0');
+    assert.equal(output.data.items.total, 2000);
+    assert.equal(output.data.items.shown, 100);
+    assert.equal(output.data.items.items.length, 100);
+    assert.equal(output.data.items.items[0].html_url, 'https://github.com/o/0');
   } finally { globalThis.fetch = originalFetch; }
 });
 
