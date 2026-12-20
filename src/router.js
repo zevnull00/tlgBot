@@ -4,7 +4,7 @@ const GITHUB_LINK = /https?:\/\/github\.com\//i;
 export function isRepositoryListRequest(text) {
   const value = String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
   const ruVerb = /(покажи|показать|выведи|вывести|перечисли|перечислить|список)/i.test(value);
-  const ruRepo = /(мои?\\s+репозитори\\w*|репозитори\\w*\\s+(?:github\\s+)?(?:в\\s+моем\\s+)?аккаунт|репозитори\\w*\\s+на\\s+github)/i.test(value);
+  const ruRepo = /репозитори\w*/i.test(value) && /(мои?|мой|аккаунт|github)/i.test(value);
   const enList = /\b(show|list|display)\b/i.test(value);
   const enRepo = /\brepos?\b/i.test(value);
   return (ruVerb && ruRepo) || (enList && enRepo);
