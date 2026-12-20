@@ -1,48 +1,12 @@
 const BASE_URL = 'https://ai.reg.cloud/v1';
 
-/**
- * Keep the agent context bounded. System instructions and the newest task stay;
- * old conversation turns are dropped before they can be resent on every tool round.
- */
-export function compactAgentMessages(messages, { maxMessages = 8, maxChars = 24000 } = {}) {
-  const source = Array.isArray(messages) ? messages : [];
-  const system = source.filter(message => message?.role === 'system');
-  let recent = source.filter(message => message?.role !== 'system').slice(-Math.max(2, maxMessages));
-  let output = [...system, ...recent];
-  const size = value => JSON.stringify(value).length;
-
-  while (recent.length > 2 && size(output) > maxChars) {
-    recent = recent.slice(1);
-    output = [...system, ...recent];
-  }
-
-  if (size(output) > maxChars) {
-    // Preserve the newest user request and latest tool exchange, but trim oversized
-    // older context rather than repeatedly billing the same transcript.
-    for (let i = 0; i < recent.length - 2 && size(output) > maxChars; i += 1) {
-      const message = recent[i];
-      if (typeof message?.content === 'string' && message.content.length > 1200) {
-        recent[i] = { ...message, content: message.content.slice(0, 1200) + '\\n[старый контекст сокращён]' };
-        output = [...system, ...recent];
-      }
-    }
-  }
-
-  return output;
-}
-
-
 async function apiRequest(apiKey, path, options = {}, timeoutMs = 60000) {
   let response;
   try {
     response = await fetch(BASE_URL + path, {
       ...options,
       signal: options.signal || AbortSignal.timeout(timeoutMs),
-      headers: {
-        authorization: 'Bearer ' + apiKey,
-        'content-type': 'application/json',
-        ...(options.headers || {}),
-      },
+      headers: { authorization: 'Bearer ' + apiKey, 'content-type': 'application/json', ...(options.headers || {}) }
     });
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError' || /timed out|timeout/i.test(String(error?.message || ''))) {
@@ -50,15 +14,11 @@ async function apiRequest(apiKey, path, options = {}, timeoutMs = 60000) {
     }
     throw error;
   }
-
   const raw = await response.text();
   let data;
-  try {
-    data = raw ? JSON.parse(raw) : {};
-  } catch {
+  try { data = raw ? JSON.parse(raw) : {}; } catch {
     throw new Error('REG.RU вернул некорректный ответ (' + response.status + ').');
   }
-
   if (!response.ok) {
     const detail = data?.error?.message || data?.message || ('HTTP ' + response.status);
     const error = new Error(String(detail).slice(0, 400));
@@ -78,184 +38,138 @@ export async function getModels(apiKey) {
   if (modelsCache && Date.now() < modelsCacheExpiresAt) return modelsCache.map(model => ({ ...model }));
   if (modelsRequest) return (await modelsRequest).map(model => ({ ...model }));
   modelsRequest = (async () => {
-  const data = await apiRequest(apiKey, '/models', { method: 'GET' }, 20000);
-  if (!Array.isArray(data?.data)) throw new Error('REG.RU вернул неожиданный список моделей.');
-    const models = data.data
-      .filter((item) => item && typeof item.id === 'string' && item.id.length > 0)
-      .map((item) => ({ id: item.id, name: item.name || item.id }));
+    const data = await apiRequest(apiKey, '/models', { method: 'GET' }, 20000);
+    if (!Array.isArray(data?.data)) throw new Error('REG.RU вернул неожиданный список моделей.');
+    const models = data.data.filter(item => item && typeof item.id === 'string' && item.id)
+      .map(item => ({ id: item.id, name: item.name || item.id }));
     modelsCache = models;
     modelsCacheExpiresAt = Date.now() + MODELS_CACHE_TTL_MS;
     return models;
   })();
-  try {
-    return (await modelsRequest).map(model => ({ ...model }));
-  } finally {
-    modelsRequest = null;
-  }
+  try { return (await modelsRequest).map(model => ({ ...model })); }
+  finally { modelsRequest = null; }
 }
 
-function extractAssistantText(data, { includeToolCalls = true } = {}) {
-  const choice = data?.choices?.[0], message = choice?.message;
+function contentText(message, choice, data) {
   const content = message?.content ?? choice?.text ?? data?.output_text ?? '';
-  const parts = [];
-  if (typeof content === 'string' && content.trim()) parts.push(content.trim());
-  else if (Array.isArray(content)) {
-    const value = content.map(part => typeof part === 'string' ? part : (part?.text ?? part?.content ?? ''))
-      .filter(Boolean).join('\n').trim();
-    if (value) parts.push(value);
-  } else if (typeof content?.text === 'string' && content.text.trim()) parts.push(content.text.trim());
-  if (includeToolCalls) {
-    for (const call of (Array.isArray(message?.tool_calls) ? message.tool_calls : [])) {
-      const args = call?.function?.arguments ?? call?.arguments ?? '';
-      const tool = call?.function?.name || call?.name || 'github_api';
-      let parsedArgs = args;
-      if (typeof args === 'string') { try { parsedArgs = JSON.parse(args); } catch {} }
-      const payload = tool === 'github_api'
-        ? (typeof args === 'string' ? args.trim() : JSON.stringify(args))
-        : JSON.stringify({ tool, arguments: parsedArgs });
-      if (payload) parts.push('<github_tool_call>\n' + payload + '\n</github_tool_call>');
-    }
-    if (message?.function_call?.arguments) {
-      const args = message.function_call.arguments;
-      const payload = typeof args === 'string' ? args.trim() : JSON.stringify(args);
-      if (payload) parts.push('<github_tool_call>\n' + payload + '\n</github_tool_call>');
-    }
-  }
-  if (parts.length) return parts.join('\n').trim();
-  if (typeof message?.refusal === 'string' && message.refusal.trim()) return message.refusal.trim();
-  return '';
+  if (typeof content === 'string') return content.trim();
+  if (Array.isArray(content)) return content.map(part => typeof part === 'string' ? part : (part?.text ?? part?.content ?? '')).filter(Boolean).join('\n').trim();
+  return typeof content?.text === 'string' ? content.text.trim() : '';
+}
+
+export function cleanModelText(value) {
+  return String(value || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<\|(?:im_start|im_sep|im_end|fim_suffix|ghissue|ghreview|gh大|meta_sep|meta_start|end|start|message|channel|call)\|>/gi, '')
+    .replace(/<\|(?:analysis|commentary|final|justify|confidence|summary|complete|notification)\b[^>]*>/gi, '')
+    .trim();
 }
 
 function describeEmptyCompletion(data, model) {
-  const choice = data?.choices?.[0];
-  const message = choice?.message;
-  const fields = message && typeof message === 'object' ? Object.keys(message).join(', ') : 'нет';
+  const choice = data?.choices?.[0], message = choice?.message;
   const finishReason = choice?.finish_reason || 'не указан';
-  const usageTokens = Number(data?.usage?.completion_tokens || 0);
+  const completionTokens = Number(data?.usage?.completion_tokens || 0);
+  const reasoningTokens = Number(data?.usage?.completion_tokens_details?.reasoning_tokens || 0);
   return [
-    'REG.RU вернул ответ без текста даже после повторной попытки.',
+    'REG.RU вернул пустой текстовый ответ.',
+    'Возможно, модель израсходовала лимит на рассуждения.',
     'Модель: ' + String(data?.model || model || 'неизвестна'),
     'finish_reason: ' + finishReason,
-    'completion_tokens: ' + usageTokens,
-    'поля message: ' + fields
+    'completion_tokens: ' + completionTokens,
+    'reasoning_tokens: ' + reasoningTokens,
+    'поля message: ' + (message && typeof message === 'object' ? Object.keys(message).join(', ') : 'нет')
   ].join('\n');
 }
 
-function isToolProtocolUnsupported(error) {
-  if (![400, 422].includes(Number(error?.status))) return false;
-  return /\btools?\b|tool_choice|function.call|role.{0,30}tool|unsupported.{0,30}(parameter|field)|unknown.{0,30}(parameter|field)|extra_forbidden/i
-    .test(String(error?.message || ''));
+function estimatedTokens(messages) {
+  const text = JSON.stringify(messages);
+  const cyrillic = (text.match(/[\u0400-\u04ff]/g) || []).length;
+  return Math.ceil(cyrillic / 2.5 + (text.length - cyrillic) / 4);
 }
 
-function legacyToolMessages(messages) {
-  const output = [];
-  for (const message of Array.isArray(messages) ? messages : []) {
-    if (message?.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
-      const blocks = message.tool_calls.map(call => {
-        const rawArgs = call?.function?.arguments ?? call?.arguments ?? '{}';
-        let args = rawArgs;
-        if (typeof rawArgs === 'string') { try { args = JSON.parse(rawArgs); } catch {} }
-        const tool = call?.function?.name || call?.name || 'github_api';
-        const payload = tool === 'github_api'
-          ? (typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs))
-          : JSON.stringify({ tool, arguments: args });
-        return '<github_tool_call>\n' + String(payload || '{}') + '\n</github_tool_call>';
-      });
-      const content = [message.content, ...blocks].filter(value => typeof value === 'string' && value.trim()).join('\n');
-      output.push({ role: 'assistant', content });
-    } else if (message?.role === 'tool') {
-      output.push({
-        role: 'user',
-        content: '[Результат GitHub-инструмента' + (message.name ? ' ' + message.name : '') + ']\\n' + String(message.content || '')
-      });
-    } else {
-      output.push(message);
-    }
+function normalizeUsage(data, messages, answer) {
+  const usage = data?.usage;
+  const hasPrompt = Number.isFinite(Number(usage?.prompt_tokens));
+  const hasCompletion = Number.isFinite(Number(usage?.completion_tokens));
+  if (hasPrompt && hasCompletion) {
+    return {
+      promptTokens: Number(usage.prompt_tokens),
+      completionTokens: Number(usage.completion_tokens),
+      totalTokens: Number(usage.total_tokens ?? Number(usage.prompt_tokens) + Number(usage.completion_tokens)),
+      reasoningTokens: Number(usage.completion_tokens_details?.reasoning_tokens || 0),
+      estimated: false
+    };
   }
-  return output;
+  const promptTokens = estimatedTokens(messages);
+  const completionTokens = estimatedTokens([{ role: 'assistant', content: answer }]);
+  return { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens, reasoningTokens: 0, estimated: true };
 }
 
-export function toLegacyToolMessages(messages) {
-  return legacyToolMessages(messages);
-}
+let reasoningEffortRejected = false;
+let jsonFormatRejected = false;
 
 export async function createCompletion(apiKey, {
-  model,
-  messages,
-  maxTokens = 2500,
-  temperature = 0.6,
-  timeoutMs = 60000,
-  tools = undefined,
-  toolChoice = 'auto',
-  retryEmpty = true
+  model, messages, maxTokens = 4000, temperature = 0.6, timeoutMs = 60000,
+  retryEmpty = true, json = false
 }) {
-  let lastData = null;
+  if (!Array.isArray(messages)) throw new TypeError('messages должен быть массивом.');
+  if (messages.some(message => message?.role === 'tool' || message?.tool_calls || message?.function_call)) {
+    throw new Error('LLM-запрос содержит запрещённый tool-протокол.');
+  }
   const startedAt = Date.now();
-  let nativeToolsActive = Array.isArray(tools) && tools.length > 0;
-  let requestMessages = messages;
-  let toolMode = nativeToolsActive ? 'native' : 'legacy';
-
-  // An empty content field is valid when the model returned structured tool calls.
-  const maxAttempts = retryEmpty ? 2 : 1;
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const attemptMessages = attempt === 0
-      ? requestMessages
-      : [
-          ...requestMessages,
-          {
-            role: 'user',
-            content: 'Предыдущая генерация завершилась без текста. Повтори исходную задачу и верни содержательный ответ. При необходимости используй доступный формат GitHub-инструмента.'
-          }
-        ];
-
-    const payload = {
-      model,
-      messages: attemptMessages,
-      max_tokens: Math.min(4000, attempt === 0 ? maxTokens : Math.max(maxTokens, 2200)),
-      temperature: attempt === 0 ? temperature : Math.min(temperature, 0.2),
-      stream: false
-    };
-    if (nativeToolsActive) {
-      payload.tools = tools;
-      payload.tool_choice = toolChoice;
-    }
-
-    try {
-      lastData = await apiRequest(apiKey, '/chat/completions', {
-        method: 'POST',
-        body: JSON.stringify(payload)
-      }, Math.max(1000, timeoutMs - (Date.now() - startedAt)));
-    } catch (error) {
-      // REG.RU's public docs establish Chat Completions compatibility, but do not
-      // specify tools/role=tool. Retry only schema incompatibilities as legacy.
-      if (nativeToolsActive && isToolProtocolUnsupported(error)) {
-        nativeToolsActive = false;
-        toolMode = 'legacy';
-        requestMessages = legacyToolMessages(messages);
-        attempt = -1;
-        continue;
-      }
-      throw error;
-    }
-
-    const choice = lastData?.choices?.[0];
-    const message = choice?.message || {};
-    const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-    const answer = extractAssistantText(lastData, { includeToolCalls: !nativeToolsActive });
-    if (answer || (nativeToolsActive && toolCalls.length)) {
-      return {
-        answer,
-        message,
-        toolCalls,
-        toolMode,
-        usage: {
-          promptTokens: Number(lastData?.usage?.prompt_tokens || 0),
-          completionTokens: Number(lastData?.usage?.completion_tokens || 0),
-          totalTokens: Number(lastData?.usage?.total_tokens || 0)
-        }
-      };
-    }
+  const payload = {
+    model, messages, max_tokens: Math.max(1, Number(maxTokens) || 4000),
+    temperature, stream: false
+  };
+  if (json && !jsonFormatRejected) payload.response_format = { type: 'json_object' };
+  const effort = String(globalThis.__REGCLOUD_REASONING_EFFORT__ || '').trim();
+  if (effort && !reasoningEffortRejected) payload.reasoning_effort = effort;
+  let data;
+  try {
+    data = await apiRequest(apiKey, '/chat/completions', { method: 'POST', body: JSON.stringify(payload) }, timeoutMs);
+  } catch (error) {
+    const detail = String(error?.message || '');
+    const retryWithoutOptional = error?.status === 400 &&
+      ((payload.reasoning_effort && /reasoning_effort|reasoning effort|unknown parameter|unrecognized/i.test(detail)) ||
+       (payload.response_format && /response_format|json_object|unknown parameter|unrecognized/i.test(detail)));
+    if (!retryWithoutOptional) throw error;
+    if (/reasoning_effort|reasoning effort/i.test(detail)) reasoningEffortRejected = true;
+    if (/response_format|json_object/i.test(detail)) jsonFormatRejected = true;
+    delete payload.reasoning_effort;
+    delete payload.response_format;
+    data = await apiRequest(apiKey, '/chat/completions', { method: 'POST', body: JSON.stringify(payload) }, Math.max(1000, timeoutMs - (Date.now() - startedAt)));
   }
 
-  throw new Error(describeEmptyCompletion(lastData, model));
+  let choice = data?.choices?.[0] || {};
+  let answer = cleanModelText(contentText(choice.message || {}, choice, data));
+  let attempts = 0;
+  if (!answer && retryEmpty) {
+    attempts += 1;
+    const ceiling = Math.max(1, Number(globalThis.__REGCLOUD_MAX_TOKENS__ || 8000));
+    const retryTokens = choice.finish_reason === 'length'
+      ? Math.min(ceiling, Math.max(payload.max_tokens + 1, payload.max_tokens * 2))
+      : payload.max_tokens;
+    const retryPayload = { ...payload, max_tokens: retryTokens, temperature: choice.finish_reason === 'length' ? temperature : 0.2 };
+    try {
+      data = await apiRequest(apiKey, '/chat/completions', { method: 'POST', body: JSON.stringify(retryPayload) }, Math.max(1000, timeoutMs - (Date.now() - startedAt)));
+    } catch (error) {
+      if (error?.status === 400 && retryPayload.reasoning_effort && /reasoning_effort|reasoning effort|unknown parameter|unrecognized/i.test(String(error.message || ''))) {
+        reasoningEffortRejected = true;
+        delete retryPayload.reasoning_effort;
+        data = await apiRequest(apiKey, '/chat/completions', { method: 'POST', body: JSON.stringify(retryPayload) }, Math.max(1000, timeoutMs - (Date.now() - startedAt)));
+      } else throw error;
+    }
+    choice = data?.choices?.[0] || {};
+    answer = cleanModelText(contentText(choice.message || {}, choice, data));
+  }
+  if (!answer) throw new Error(describeEmptyCompletion(data, model));
+  const usage = normalizeUsage(data, messages, answer);
+  const ms = Date.now() - startedAt;
+  console.log(JSON.stringify({
+    mode: 'chat', stage: 'completion', model: String(data?.model || model || ''),
+    prompt_tokens: usage.promptTokens, completion_tokens: usage.completionTokens,
+    reasoning_tokens: usage.reasoningTokens, ms, finish_reason: choice.finish_reason || null,
+    estimated: usage.estimated, empty_retry: attempts
+  }));
+  return { answer, message: choice.message || {}, toolCalls: [], toolMode: 'none', usage, finishReason: choice.finish_reason || null };
 }
