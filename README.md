@@ -1,98 +1,128 @@
 # REG.AI Telegram Bot
 
-Личный Telegram-клиент для REG.RU AI Models. Работает на Cloudflare Workers, хранит пользователей, отдельные диалоги и историю в Cloudflare D1.
+Личный Telegram-клиент для REG.RU AI Models на Cloudflare Workers, D1 и Queues.
+
+## Архитектура
+
+Принцип GitHub-интеграции: **код ведёт, модель думает**.
+
+- `src/router.js` определяет chat, repo_list, repo_read и repo_edit без LLM.
+- Обычный chat не получает GitHub-инструкции и GitHub tools; выполняется один обычный запрос к модели.
+- repo_list использует GitHub REST API без вызова модели.
+- repo_read разрешает ref в commit SHA, получает индекс дерева и использует D1-кэш. Для маленьких репозиториев читает текстовые файлы, для больших просит модель выбрать до 10 путей, затем читает их одним GraphQL-запросом. Контекст ограничивается по токенам; модель может запросить дополнительные диапазоны строк через `NEED: path:start-end`.
+- repo_edit готовит план изменений и unified diff. **До нажатия «Создать PR» GitHub не получает write-запросов.** После подтверждения создаётся отдельная ветка от исходного commit SHA и Draft Pull Request. План привязан к пользователю и диалогу, действует 30 минут и может быть отменён.
+- Сборка контекста выполняется `src/chat-context.js`: текущий вопрос сохраняется целиком, история добавляется целыми парами user/assistant, исходный массив не мутируется.
+- `src/token-budget.js` оценивает кириллицу консервативнее латиницы и ограничивает фактически отправляемый контекст.
+- LLM-слой пока реализован в `src/regcloud.js` (планируемое имя `src/llm.js`). Запросы к модели не содержат native tools, `role:tool` или XML-вызовов.
+- Тексты загруженных документов хранятся отдельно в `conversation_files` и подмешиваются к запросу только при релевантном вопросе.
+- Очередь обрабатывает один update за раз; `processed_updates` использует уникальный Telegram `update_id` и 10-минутный lease.
 
 ## Возможности
 
-- Получение списка доступных моделей через GET /v1/models.
-- Диалог через POST /v1/chat/completions с сохранением контекста.
-- Несколько отдельных диалогов, история и переключение между ними.
-- Загрузка TXT, Markdown, CSV, JSON, исходного кода, DOCX и PDF с текстовым слоем.
-- Системная инструкция: /prompt текст и /resetprompt.
-- Статистика запросов и токенов, включая приблизительную стоимость по выбранной модели. Цены моделей показываются при выборе; стоимость каждого ответа рассчитывается по фактическим prompt/completion tokens и сохраняется в общей статистике.
-- Тарифы — ориентировочные значения из каталога REG.RU, предоставленного пользователем; это не официальный биллинг и не денежный баланс. Для неизвестных моделей сумма не рассчитывается.
-- GitHub-агент: поиск репозиториев, чтение и изменение кода, ветки, коммиты, PR, Issues и GitHub Actions через GitHub REST API.
-- Управление историей: открытие и удаление отдельных диалогов с подтверждением.
-- Доступ только Telegram ID из ALLOWED_USER_IDS.
-- Асинхронная обработка Telegram Updates через Cloudflare Queues с повторными попытками и постоянным статусом выполнения в чате.
+- Каталог моделей REG.RU `/v1/models` с кэшем на 5 минут и дедупликацией запросов.
+- Диалоги через OpenAI-совместимый `/v1/chat/completions`.
+- Отдельные диалоги, история, переключение и удаление.
+- TXT, Markdown, CSV, JSON, исходный код, DOCX и PDF с текстовым слоем.
+- Системная инструкция: `/prompt текст` и `/resetprompt`.
+- Статистика запросов, prompt/completion tokens и оценочная стоимость по каталогу тарифов.
+- GitHub: список репозиториев, чтение и анализ исходников, подготовка изменений и Draft PR после подтверждения.
+- Доступ только Telegram ID из `ALLOWED_USER_IDS`.
 
-Важно: публичный API REG.RU не документирует метод чтения денежного баланса. Кнопка «Баланс / расходы» показывает учёт токенов, накопленный ботом, и ведёт в личный кабинет для проверки реального остатка.
+Важно: публичный API REG.RU не документирует чтение денежного баланса. Кнопка расходов показывает учёт токенов, накопленный ботом, а не банковский баланс.
 
-## 1. Создать базу Cloudflare D1
+## Secrets и конфигурация
 
-В Cloudflare Dashboard открой Storage & Databases → D1 SQL Database → Create. Назови базу tlgbot-db. После создания скопируй Database ID.
+Secrets Cloudflare Worker:
+- `TELEGRAM_BOT_TOKEN`
+- `TELEGRAM_WEBHOOK_SECRET`
+- `REGCLOUD_API_KEY`
+- `ALLOWED_USER_IDS`
+- `GITHUB_TOKEN` — токен GitHub. Для анализа достаточно read-доступа; для PR нужны права на запись Contents и Pull Requests.
+- `REASONING_EFFORT` — необязательный уровень reasoning, если он поддерживается провайдером.
 
-В файле wrangler.toml замени REPLACE_WITH_D1_DATABASE_ID на скопированный ID. Имя базы оставь tlgbot-db.
+Лимиты в `src/config.js` можно переопределять env:
 
-## 2. Настроить GitHub Actions
+| Переменная | По умолчанию | Назначение |
+|---|---:|---|
+| `MAX_CONTEXT_TOKENS` | 30 000 | Контекст истории |
+| `MAX_TASK_INPUT_TOKENS` | 40 000 | Суммарный входной бюджет repo-задачи |
+| `MAX_TASK_OUTPUT_TOKENS` | 12 000 | Выходной бюджет задачи |
+| `MAX_OUTPUT_TOKENS` | 8 000 | Верхний предел генерации одного вызова |
+| `MAX_HISTORY_MESSAGES` | 12 | Сообщения истории |
+| `MAX_TASK_WALL_TIME_MS` | 120 000 | Предельное время задачи |
+| `SMALL_REPO_TOKEN_LIMIT` | 35 000 | Порог маленького репозитория |
+| `REPO_CONTEXT_TOKENS` | 24 000 | Бюджет исходников repo_read |
+| `SELECT_FILES_MAX_TOKENS` | 1 500 | Выбор файлов |
+| `FINAL_MAX_TOKENS` | 4 000 | Финальный ответ |
+| `EDIT_MAX_TOKENS` | 6 000 | repo_edit |
 
-В репозитории GitHub открой Settings → Secrets and variables → Actions → New repository secret и добавь:
+Если провайдер не возвращает usage, токены оцениваются по символам: кириллица /2.5, остальное /4. В логах такие оценки помечаются `estimated: true`.
 
-- CLOUDFLARE_API_TOKEN — API Token с правами Cloudflare Workers Scripts: Edit, D1: Edit и Queues: Edit для нужного аккаунта;
-- CLOUDFLARE_ACCOUNT_ID — Account ID Cloudflare.
+## D1 и деплой
 
-Закоммить изменённый wrangler.toml в main. GitHub Actions применит миграцию migrations/0001_initial.sql и опубликует Worker. Каждый последующий push в main будет запускать публикацию. Ручной запуск: Actions → Deploy Telegram bot to Cloudflare Workers → Run workflow.
+Создай D1 database `tlgbot-db`, укажи её ID в `wrangler.toml`. Миграции находятся в `migrations/`; каждому новому SQL-файлу присваивается следующий свободный номер.
 
-## 3. Добавить секреты Worker
+Секреты GitHub Actions:
+- `CLOUDFLARE_API_TOKEN` — Workers Scripts: Edit, D1: Edit и Queues: Edit.
+- `CLOUDFLARE_ACCOUNT_ID`.
 
-После первого успешного deploy открой Cloudflare → Workers & Pages → zevnull-reg-ai-bot → Settings → Variables and Secrets. Добавь как Secrets:
+Каждый push в `main` запускает validate и deploy. Validate проверяет синтаксис, Wrangler dry-run и unit tests. Deploy проверяет очередь, применяет D1 migrations и публикует Worker.
 
-- TELEGRAM_BOT_TOKEN — токен, который выдал BotFather для @zevnull_GptMyBot;
-- TELEGRAM_WEBHOOK_SECRET — случайная строка 32–256 символов, только латиница, цифры, _ и -;
-- REGCLOUD_API_KEY — API-ключ из панели REG.RU AI Models;
-- ALLOWED_USER_IDS — твой числовой Telegram ID.
+## Разработка
 
-До заполнения ALLOWED_USER_IDS бот отвечает только на /id и не выполняет запросы к модели. Поэтому после первого deploy напиши боту /id, затем добавь полученное число в ALLOWED_USER_IDS. Можно указать несколько ID через запятую.
+Требуется Node.js 24 или новее.
 
-## 4. Зарегистрировать Telegram webhook
+```bash
+npm install
+npm test
+npx wrangler dev
+```
 
-Открой PowerShell в клоне репозитория и запусти:
+Проверка сборки:
 
-~~~powershell
-.\scripts\set-webhook.ps1
-~~~
+```bash
+npx wrangler deploy --dry-run
+```
 
-URL созданного Worker: https://zevnull-reg-ai-bot.volt7459.workers.dev. Скрипт запросит этот URL, токен Telegram и значение TELEGRAM_WEBHOOK_SECRET из Worker Secrets. Ввод токена и секрета скрыт. Скрипт зарегистрирует адрес /telegram и покажет getWebhookInfo.
+Просмотр логов:
 
-## 5. Проверка
+```bash
+npx wrangler tail
+```
 
-- Открой https://<worker-url>/health — ожидается JSON со status=ok и database=true.
-- Напиши боту /id и добавь ID в ALLOWED_USER_IDS.
-- Отправь /start, выбери модель и задай вопрос.
-- Нажми «Новый диалог», затем проверь «Историю».
-- Отправь небольшой TXT или PDF с текстовым слоем. Проверь, что ответ содержит сведения из начала и конца документа.
+В логах смотри `mode`, `stage`, `model`, `prompt_tokens`, `completion_tokens`, `reasoning_tokens`, `ms`, `finish_reason` и `estimated`. Для repo-read также пишутся число выбранных/упакованных файлов и оценка входного бюджета.
 
 ## Команды
 
 | Команда | Действие |
 |---|---|
-| /start, /menu | Главное меню |
-| /id | Показать Telegram ID |
-| /models | Выбрать модель |
-| /new, «Начать новый диалог» | Новый диалог |
-| /github | Проверить GitHub-подключение и аккаунт |
-| /history | История диалогов и удаление диалогов через кнопки |
-| /settings | Настройки и проверка GitHub-подключения |
-| /usage | Статистика запросов и токенов |
-| /prompt текст | Установить системную инструкцию |
-| /resetprompt | Сбросить инструкцию |
+| `/start`, `/menu` | Главное меню |
+| `/id` | Telegram ID |
+| `/models` | Выбор модели |
+| `/new` | Новый диалог |
+| `/github` | Проверка GitHub-подключения |
+| `/history` | История диалогов |
+| `/settings` | Настройки |
+| `/usage` | Статистика токенов |
+| `/prompt текст` | Системная инструкция |
+| `/resetprompt` | Сброс инструкции |
 
 ## Файлы и ограничения
 
-Telegram Bot API позволяет скачивать файлы размером до 20 МБ, но в этом проекте установлен лимит 10 МБ. PDF ограничен 80 страницами, DOCX — 5 МБ, извлечённый текст — до 30 000 символов. Если извлечённый текст превышает лимит, бот отклоняет файл целиком и просит разделить его; частичный текст модели не отправляется. Сканированные PDF без текстового слоя и изображения пока не поддерживаются; OCR и vision не подключены.
+Лимит файла — 10 МБ. PDF ограничен 80 страницами, DOCX — 5 МБ, извлечённый текст — 30 000 символов. Сканированные PDF без текстового слоя и изображения пока не поддерживаются; OCR и vision не подключены.
 
-На бесплатном Cloudflare Workers действует лимит CPU 10 мс на запрос. Разбор больших PDF/DOCX может превысить его даже при соблюдении ограничений размера. Для начала используй небольшие документы; если разбор регулярно упирается в лимит, можно перейти на тариф с большим CPU budget или перенести извлечение текста во внешний сервис.
+На бесплатном Cloudflare Workers CPU budget ограничен 10 мс на запрос. Извлечение крупных PDF/DOCX может превысить его. Для больших документов используй отдельный сервис извлечения текста или тариф с большим CPU budget.
 
 ## Безопасность
 
-- Не коммить Telegram token, REG.RU API key, webhook secret или Cloudflare API token.
-- Не отправляй секреты в чаты и issues.
-- Вебхук проверяет X-Telegram-Bot-Api-Secret-Token.
-- Все команды и диалоги доступны только ID из ALLOWED_USER_IDS.
-- Диалоги и извлечённый текст файлов сохраняются в D1.
+- Не коммить Telegram token, REG.RU API key, GitHub token, webhook secret или Cloudflare API token.
+- Webhook проверяет `X-Telegram-Bot-Api-Secret-Token`.
+- Команды и диалоги доступны только ID из `ALLOWED_USER_IDS`.
+- GitHub-запросы разрешены только к `api.github.com`.
+- Не выполняются удаления репозиториев/веток, изменение секретов, прав и security-настроек.
+- До callback «Создать PR» GitHub write-запросы не выполняются.
+- Диалоги и сохранённый текст файлов находятся в D1.
 
-## Асинхронная обработка запросов
+## Очередь
 
-Telegram webhook быстро помещает входящее обновление в Cloudflare Queue `tlgbot-updates` и возвращает подтверждение. Отдельный consumer обрабатывает запрос к модели и GitHub, поэтому долгие ответы не блокируют webhook и не теряются при повторной доставке. В чате появляется постоянное сообщение о текущем этапе, которое обновляется по мере работы.
-
-Очередь `tlgbot-updates` создаётся автоматически workflow деплоя; Dead Letter Queue `tlgbot-updates-dlq` создаётся Cloudflare автоматически при настройке consumer. Для управления очередями Cloudflare API Token должен иметь право **Queues: Edit**. Повторные ошибки обрабатываются до пяти попыток, после чего обновление попадает в DLQ.
+Webhook помещает update в Cloudflare Queue `tlgbot-updates` и сразу возвращает подтверждение. Consumer использует `max_batch_size = 1`, `max_concurrency = 1`, до пяти попыток и DLQ `tlgbot-updates-dlq`. Lease в `processed_updates` позволяет повторно захватить зависшую задачу после 10 минут.
