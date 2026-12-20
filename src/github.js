@@ -184,7 +184,7 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
   let payload = responseData.raw;
   try { payload = responseData.raw ? JSON.parse(responseData.raw) : null; } catch {}
   const nextLink = responseHeaders.get('link') || '';
-  const nextMatch = nextLink.match(/<([^>]+)>;\\s*rel="next"/);
+  const nextMatch = nextLink.match(/<([^>]+)>;\s*rel="next"/);
   const compact = value => {
     if (Array.isArray(value)) return value.map(compact);
     if (!value || typeof value !== 'object') return value;
