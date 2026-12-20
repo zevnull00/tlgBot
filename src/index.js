@@ -3,6 +3,7 @@ import { createCompletion, getModels } from './regcloud.js';
 import { buildChatContext } from './chat-context.js';
 import { getConfig } from './config.js';
 import { routeIntent } from './router.js';
+import { estimateMessagesTokens, packRepositoryFiles } from './token-budget.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { estimateCostRub, formatModelPrice, formatRub } from './pricing.js';
 import { versionedReplyMarkup, parseVersionedCallback } from './ui.js';
@@ -402,19 +403,58 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
           for (const word of keywords) if (path.includes(word)) score += 1;
           return { ...file, score };
         }).sort((x, y) => y.score - x.score || x.path.localeCompare(y.path));
-        const selected = scored.slice(0, 10);
+        const config = getConfig(env);
+        const estimateFile = file => Math.ceil((Number(file.size || 0) * 0.82) / 2.5);
+        const totalRepoTokens = files.reduce((sum, file) => sum + estimateFile(file), 0);
+        const smallRepository = totalRepoTokens <= config.smallRepoTokenLimit;
+        let selected = [];
+        if (smallRepository) {
+          selected = scored;
+        } else {
+          await reportProgress('🧠 Выбираю исходники для анализа...');
+          const candidates = scored.slice(0, 400).map(file => file.path + ' ' + file.size).join('\n');
+          const selectorMessages = [
+            { role: 'system', content: 'Выбери до 10 наиболее важных файлов для ответа на вопрос о репозитории. Верни только JSON вида {"files":["path"]}. Выбирай только точные пути из списка.' },
+            { role: 'user', content: 'Вопрос: ' + content + '\nРепозиторий: ' + route.repository + '\nСписок файлов (путь и размер):\n' + candidates }
+          ];
+          try {
+            const selection = await completeOnce(env, modelId, selectorMessages, reportProgress, 'select_files');
+            const jsonText = selection.answer.replace(/^`{3}(?:json)?\s*/i, '').replace(/\s*`{3}$/i, '');
+            const parsed = JSON.parse(jsonText.slice(jsonText.indexOf('{'), jsonText.lastIndexOf('}') + 1));
+            const allowed = new Set(files.map(file => file.path));
+            selected = (Array.isArray(parsed.files) ? parsed.files : [])
+              .filter(path => typeof path === 'string' && allowed.has(path))
+              .slice(0, 10)
+              .map(path => scored.find(file => file.path === path))
+              .filter(Boolean);
+          } catch (error) {
+            console.warn(JSON.stringify({ mode: 'repo_read', stage: 'select_files_fallback', error: String(error?.message || error).slice(0, 300) }));
+            selected = scored.slice(0, 10);
+          }
+          if (!selected.length) selected = scored.slice(0, 10);
+        }
         if (!selected.length) throw new Error('В репозитории не найдено подходящих текстовых файлов для чтения.');
         await reportProgress('🐙 GitHub: читаю ' + selected.length + ' файлов...');
         const read = JSON.parse(await executeGithubReadFiles(env.GITHUB_TOKEN, {
-          repository: route.repository, ref: route.ref, paths: selected.map(file => file.path)
+          repository: route.repository, ref: index.commit_sha, paths: selected.map(file => file.path)
         }, fileCache, env.DB));
-        const context = (read.files || []).map(file =>
-          '### ' + file.path + '\\n' + String(file.content || '')
-        ).join('\\n\\n');
+        const packed = packRepositoryFiles((read.files || []).map(file => ({
+          path: file.path, content: file.content
+        })), {
+          maxTokens: config.repoContextTokens,
+          question: content, repository: route.repository, commitSha: index.commit_sha
+        });
         const repoMessages = [
-          { role: 'system', content: 'Ты анализируешь исходный код репозитория. Отвечай по-русски. Опирайся только на предоставленные файлы; явно называй пробелы в данных.' },
-          { role: 'user', content: content + '\\n\\nРепозиторий: ' + route.repository + '\\nCommit: ' + index.commit_sha + '\\n\\n' + context }
+          { role: 'system', content: 'Ты анализируешь исходный код репозитория. Отвечай по-русски. Опирайся только на предоставленные файлы; явно называй пробелы в данных. Если нужны дополнительные фрагменты, в начале ответа перечисли до пяти строк NEED: путь:начало-конец.' },
+          { role: 'user', content: packed.context }
         ];
+        const budgetInput = estimateMessagesTokens(repoMessages);
+        console.log(JSON.stringify({
+          mode: 'repo_read', stage: 'context', repository: route.repository,
+          files_selected: selected.length, files_included: packed.files.length,
+          files_omitted: packed.omitted.length, input_tokens_estimated: budgetInput,
+          context_budget_tokens: config.repoContextTokens
+        }));
         answer = await completeOnce(env, modelId, repoMessages, reportProgress, 'repo_read');
         answer.model = modelId;
       } else {
