@@ -381,9 +381,9 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
         if (!env.GITHUB_TOKEN) throw new Error('GitHub-интеграция не настроена: отсутствует Secret GITHUB_TOKEN.');
         await reportProgress('🐙 GitHub: читаю индекс репозитория ' + route.repository + '...');
         const fileCache = new Map();
-        const index = JSON.parse(await executeGithubIndexRepository(env.GITHUB_TOKEN, {
+        const index = await executeGithubIndexRepository(env.GITHUB_TOKEN, {
           repository: route.repository, ref: route.ref
-        }, fileCache, env.DB));
+        }, fileCache, env.DB);
         const files = (index.files || []).filter(file => {
           const path = String(file.path || '').replaceAll('\\', '/');
           const parts = path.toLowerCase().split('/');
@@ -435,9 +435,9 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
         }
         if (!selected.length) throw new Error('В репозитории не найдено подходящих текстовых файлов для чтения.');
         await reportProgress('🐙 GitHub: читаю ' + selected.length + ' файлов...');
-        const read = JSON.parse(await executeGithubReadFiles(env.GITHUB_TOKEN, {
+        const read = await executeGithubReadFiles(env.GITHUB_TOKEN, {
           repository: route.repository, ref: index.commit_sha, paths: selected.map(file => file.path)
-        }, fileCache, env.DB));
+        }, fileCache, env.DB);
         const packed = packRepositoryFiles((read.files || []).map(file => ({
           path: file.path, content: file.content
         })), {
