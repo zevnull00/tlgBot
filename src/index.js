@@ -301,49 +301,93 @@ async function replyToUser(env, user, chat, msg) {
       await setStatus('⚠️ В сообщении не найден текст для обработки.');
       return;
     }
-    const repositoryListMode = isRepositoryListRequest(content);
-    if (!repositoryListMode && !user.selected_model) {
+    const conversation = await activeChat(env, user);
+    const route = routeIntent(content);
+    if (['repo_read', 'repo_edit'].includes(route.mode) && !route.repository) {
+      await setStatus('🐙 Укажи репозиторий в формате owner/name или пришли ссылку GitHub.');
+      return;
+    }
+    const modelId = conversation.model_id || user.selected_model;
+    if (route.mode !== 'repo_list' && !modelId) {
       await setStatus('⚠️ Сначала выбери модель в меню «Модель».');
       return;
     }
-
-    const conversation = await activeChat(env, user);
     await env.DB.prepare('INSERT INTO messages (conversation_id, role, content) VALUES (?, ?, ?)')
       .bind(conversation.id, 'user', content).run();
 
     let answer;
-    if (repositoryListMode) {
+    if (route.mode === 'repo_list') {
       if (!env.GITHUB_TOKEN) throw new Error('GitHub-интеграция не настроена: отсутствует Secret GITHUB_TOKEN.');
       const repositoryResult = await listAuthenticatedUserRepositories(env.GITHUB_TOKEN, {
         maxPages: 10,
         onPage: page => reportProgress('🐙 GitHub: загружаю страницу ' + page + ' списка репозиториев...')
       });
-      await reportProgress('📊 Сортирую репозитории по последнему обновлению...');
       answer = {
         answer: formatRepositoryList(repositoryResult),
         usage: { promptTokens: 0, completionTokens: 0 },
         model: 'GitHub REST API'
       };
     } else {
-      const result = await env.DB.prepare('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 24')
-        .bind(conversation.id).all();
-
+      const config = getConfig(env);
+      const result = await env.DB.prepare(
+        'SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?'
+      ).bind(conversation.id, config.maxHistoryMessages + 1).all();
       const history = (result.results || []).reverse();
       const currentMessage = history.pop();
-      const priorHistory = history;
       const messages = buildChatContext({
         systemPrompt: user.system_prompt || '',
-        history: priorHistory,
+        history,
         current: { role: 'user', content: currentMessage?.content || content },
-        maxChars: 100000
+        maxChars: config.maxContextTokens * 4
       });
-      await reportProgress('🧠 Отправляю запрос выбранной модели...');
-      answer = await completeWithAgent(
-        env,
-        conversation.model_id || user.selected_model,
-        messages,
-        reportProgress
-      );
+
+      if (route.mode === 'chat') {
+        answer = await completeOnce(env, modelId, messages, reportProgress, 'chat');
+      } else if (route.mode === 'repo_read') {
+        if (!env.GITHUB_TOKEN) throw new Error('GitHub-интеграция не настроена: отсутствует Secret GITHUB_TOKEN.');
+        await reportProgress('🐙 GitHub: читаю индекс репозитория ' + route.repository + '...');
+        const fileCache = new Map();
+        const index = JSON.parse(await executeGithubIndexRepository(env.GITHUB_TOKEN, {
+          repository: route.repository, ref: route.ref
+        }, fileCache, env.DB));
+        const files = (index.files || []).filter(file => {
+          const path = String(file.path || '');
+          return !/(^|\\/)(?:node_modules|dist|build|vendor|\\.git)(?:\\/|$)/i.test(path)
+            && !/(?:^|\\/)(?:package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|bun\\.lockb?|Cargo\\.lock|poetry\\.lock|composer\\.lock)$/i.test(path)
+            && !/\\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|woff2?|ttf|otf|eot|mp[34]|map)$/i.test(path)
+            && !/\\.min\\.js$/i.test(path);
+        });
+        const keywords = content.toLowerCase().split(/[^a-zа-я0-9_./-]+/i).filter(word => word.length >= 3);
+        const scored = files.map(file => {
+          const path = file.path.toLowerCase();
+          let score = /(^|\\/)readme(?:\\.|$)/.test(path) ? 5 : 0;
+          if (/(^|\\/)(package\\.json|wrangler\\.toml|vite\\.config|tsconfig\\.json|pyproject\\.toml|Cargo\\.toml)$/.test(path)) score += 3;
+          if (/(^|\\/)(index|main|app|server|worker)\\.(js|mjs|ts|py|go|rs)$/.test(path)) score += 2;
+          for (const word of keywords) if (path.includes(word)) score += 1;
+          return { ...file, score };
+        }).sort((x, y) => y.score - x.score || x.path.localeCompare(y.path));
+        const selected = scored.slice(0, 10);
+        if (!selected.length) throw new Error('В репозитории не найдено подходящих текстовых файлов для чтения.');
+        await reportProgress('🐙 GitHub: читаю ' + selected.length + ' файлов...');
+        const read = JSON.parse(await executeGithubReadFiles(env.GITHUB_TOKEN, {
+          repository: route.repository, ref: route.ref, paths: selected.map(file => file.path)
+        }, fileCache, env.DB));
+        const context = (read.files || []).map(file =>
+          '### ' + file.path + '\\n' + String(file.content || '')
+        ).join('\\n\\n');
+        const repoMessages = [
+          { role: 'system', content: 'Ты анализируешь исходный код репозитория. Отвечай по-русски. Опирайся только на предоставленные файлы; явно называй пробелы в данных.' },
+          { role: 'user', content: content + '\\n\\nРепозиторий: ' + route.repository + '\\nCommit: ' + index.commit_sha + '\\n\\n' + context }
+        ];
+        answer = await completeOnce(env, modelId, repoMessages, reportProgress, 'repo_read');
+        answer.model = modelId;
+      } else {
+        answer = {
+          answer: '✏️ Команда распознана как изменение репозитория, но запись пока не выполняется. Следующий шаг — подготовить diff и показать его для подтверждения кнопкой «Создать PR».',
+          usage: { promptTokens: 0, completionTokens: 0 },
+          model: 'GitHub безопасный режим'
+        };
+      }
     }
 
     const billedModelId = answer.model === 'GitHub REST API' ? null : (conversation.model_id || user.selected_model);
