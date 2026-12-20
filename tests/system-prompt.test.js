@@ -31,7 +31,7 @@ test('adds strict stage instructions to selector, analysis and edit calls', () =
 });
 
 test('recognizes the pasted multi-stage prompt document', () => {
-  const value = '=== ОСНОВНОЕ (все этапы) ===\n=== ДОБАВКА: выбор файлов ===\n=== ДОБАВКА: ответ ===\n=== ДОБАВКА: подготовка правок ===';
+  const value = '=== ОСНОВНОЙ (все этапы) ===\n=== ДОБАВКА: выбор файлов ===\n=== ДОБАВКА: ответ ===\n=== ДОБАВКА: подготовка правок ===';
   assert.equal(isAgentSystemPromptDocument(value), true);
   assert.equal(isAgentSystemPromptDocument('Покажи список файлов репозитория'), false);
 });

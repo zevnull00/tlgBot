@@ -6,7 +6,7 @@ import { routeIntent } from './router.js';
 import { estimateMessagesTokens, packRepositoryFiles } from './token-budget.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { estimateCostRub, formatModelPrice, formatRub } from './pricing.js';
-import { normalizeSystemPrompt } from './system-prompt.js';
+import { buildStageSystemPrompt, getActiveSystemPrompt, isAgentSystemPromptDocument, normalizeSystemPrompt } from './system-prompt.js';
 import { versionedReplyMarkup, parseVersionedCallback } from './ui.js';
 import { executeGithubIndexRepository, executeGithubReadFiles, formatRepositoryList, getGithubConnectionStatus, listAuthenticatedUserRepositories } from './github.js';
 
@@ -131,12 +131,13 @@ async function deleteConversation(env, chat, user, conversationId) {
 }
 async function showSettings(env, chat, user, notice = '') {
   const prefix = notice ? String(notice) + '\n\n' : '';
-  return presentUi(env, chat, user, '⚙️ Настройки\n\n' + prefix + 'Системный промпт: ' + (user.system_prompt ? 'задан' : 'не задан') + '\nНажми «Изменить», чтобы отправить новую инструкцию.',
+  const promptType = user.system_prompt ? 'пользовательский' : 'стандартный';
+  return presentUi(env, chat, user, '⚙️ Настройки\n\n' + prefix + 'Активный системный промпт: ' + promptType + '\nНажми «Изменить», чтобы отправить свою инструкцию.',
     { reply_markup: { inline_keyboard: [
       [{ text: '🐙 Проверить GitHub', callback_data: 'githubstatus' }],
       [{ text: '✏️ Изменить системный промпт', callback_data: 'promptedit' }],
       [{ text: '📝 Посмотреть инструкцию', callback_data: 'promptshow' }],
-      [{ text: '♻️ Сбросить инструкцию', callback_data: 'promptresetask' }],
+      [{ text: '♻️ Восстановить стандартный', callback_data: 'promptresetask' }],
       [{ text: '↩️ Главное меню', callback_data: 'menu' }]
     ] } });
 }
@@ -270,17 +271,16 @@ async function handleCallback(env, cb) {
     user.pending_action = '';
     return showSettings(env, chat, user, 'Ввод системного промпта отменён.');
   }
-  if (data === 'promptshow') return presentUi(env, chat, user, '📝 Системная инструкция\n\n' + (user.system_prompt || '(не задана)'), { reply_markup: { inline_keyboard: [
-    [{ text: '✏️ Изменить', callback_data: 'promptedit' }],
-    [{ text: '↩️ Настройки', callback_data: 'settings' }]
-  ] } });
+  if (data === 'promptshow') {
+    return sendText(env.TELEGRAM_BOT_TOKEN, chat, '📝 Активная системная инструкция\n\n' + getActiveSystemPrompt(user.system_prompt));
+  }
   if (data === 'promptresetask') return presentUi(env, chat, user, 'Сбросить системную инструкцию?', { reply_markup: { inline_keyboard: [
     [{ text: '♻️ Да, сбросить', callback_data: 'promptresetconfirm' }], [{ text: '↩️ Отмена', callback_data: 'settings' }]
   ] } });
   if (data === 'promptresetconfirm') {
     await env.DB.prepare("UPDATE users SET system_prompt = '' WHERE telegram_user_id = ?").bind(user.telegram_user_id).run();
     user.system_prompt = '';
-    return presentUi(env, chat, user, 'Системная инструкция сброшена.', { reply_markup: MENU });
+    return showSettings(env, chat, user, 'Стандартная системная инструкция восстановлена.');
   }
   if (data === 'usage') return showUsage(env, chat, user);
   if (data === 'new') {
@@ -410,7 +410,7 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
       const history = (result.results || []).reverse();
       const currentMessage = history.pop();
       const messages = buildChatContext({
-        systemPrompt: user.system_prompt || '',
+        systemPrompt: getActiveSystemPrompt(user.system_prompt),
         history,
         current: { role: 'user', content: currentMessage?.content || content },
         maxChars: config.maxContextTokens * 4
@@ -434,7 +434,7 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
 
       if (route.mode === 'chat') {
         answer = await completeOnce(env, modelId, messages, reportProgress, 'chat');
-      } else if (route.mode === 'repo_read') {
+      } else if (['repo_read', 'repo_edit'].includes(route.mode)) {
         if (!env.GITHUB_TOKEN) throw new Error('GitHub-интеграция не настроена: отсутствует Secret GITHUB_TOKEN.');
         await reportProgress('🐙 GitHub: читаю индекс репозитория ' + route.repository + '...');
         const fileCache = new Map();
@@ -471,7 +471,7 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
           await reportProgress('🧠 Выбираю исходники для анализа...');
           const candidates = scored.slice(0, 400).map(file => file.path + ' ' + file.size).join('\n');
           const selectorMessages = [
-            { role: 'system', content: 'Выбери до 10 наиболее важных файлов для ответа на вопрос о репозитории. Верни только JSON вида {"files":["path"]}. Выбирай только точные пути из списка.' },
+            { role: 'system', content: buildStageSystemPrompt(user.system_prompt, 'select_files') },
             { role: 'user', content: 'Вопрос: ' + content + '\nРепозиторий: ' + route.repository + '\nСписок файлов (путь и размер):\n' + candidates }
           ];
           try {
@@ -491,96 +491,98 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
           if (!selected.length) selected = scored.slice(0, 10);
         }
         if (!selected.length) throw new Error('В репозитории не найдено подходящих текстовых файлов для чтения.');
-        await reportProgress('🐙 GitHub: читаю ' + selected.length + ' файлов...');
-        const editCandidateFiles = (index.files || []).filter(file => {
-          const path = String(file.path || '').replaceAll('\\', '/').toLowerCase();
-          const base = path.split('/').at(-1) || '';
-          if (path.split('/').some(part => ['node_modules', 'dist', 'build', 'vendor', '.git'].includes(part))) return false;
-          if (/^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|cargo\.lock|poetry\.lock|composer\.lock)$/i.test(base)) return false;
-          if (/\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|woff2?|ttf|otf|eot|mp[34]|map)$/i.test(base)) return false;
-          return !base.endsWith('.min.js');
-        }).slice(0, 10);
-        if (!editCandidateFiles.length) throw new Error('В репозитории нет подходящих текстовых файлов для изменения.');
+        const filesToRead = selected.slice(0, 10);
+        await reportProgress('🐙 GitHub: читаю ' + filesToRead.length + ' файлов...');
         const read = await executeGithubReadFiles(env.GITHUB_TOKEN, {
           repository: route.repository, ref: index.commit_sha,
-          paths: editCandidateFiles.map(file => file.path)
+          paths: filesToRead.map(file => file.path)
         }, fileCache, env.DB);
         const sourceFiles = (read.files || []).filter(file => typeof file.content === 'string' && !file.error);
-        const editContext = packRepositoryFiles(sourceFiles, {
+        if (!sourceFiles.length) throw new Error('GitHub не вернул содержимое выбранных файлов.');
+        const repositoryContext = packRepositoryFiles(sourceFiles, {
           maxTokens: Math.min(config.repoContextTokens, 20000),
           question: content, repository: route.repository, commitSha: index.commit_sha
         });
-        if (!editContext.files.length) throw new Error('Не удалось упаковать исходники для подготовки изменений.');
-        const editMessages = [
-          { role: 'system', content: 'Ты предлагаешь безопасный набор изменений в репозитории. Верни только JSON: {"summary":"...","files":[{"path":"...","edits":[{"old":"точный старый текст","new":"новый текст"}]} или {"path":"...","content":"полное новое содержимое"}],"commit_message":"...","pr_title":"...","pr_body":"..."}. Для существующих файлов предпочитай edits. Не удаляй файлы. Все пути должны быть из исходников. Не утверждай, что изменения уже внесены.' },
-          { role: 'user', content: editContext.context }
-        ];
-        const proposed = await completeOnce(env, modelId, editMessages, reportProgress, 'repo_edit');
-        const jsonText = proposed.answer.replace(/^`{3}(?:json)?\s*/i, '').replace(/\s*`{3}$/i, '');
-        const parsed = JSON.parse(jsonText.slice(jsonText.indexOf('{'), jsonText.lastIndexOf('}') + 1));
-        if (!Array.isArray(parsed.files) || !parsed.files.length || parsed.files.length > 40) throw new Error('Модель вернула пустой или слишком большой план изменений.');
-        const contents = new Map(sourceFiles.map(file => [file.path, file.content]));
-        const changes = [];
-        for (const filePlan of parsed.files) {
-          const path = String(filePlan.path || '');
-          if (!contents.has(path)) throw new Error('План содержит путь, который не был прочитан: ' + path);
-          let nextContent;
-          if (Array.isArray(filePlan.edits)) {
-            nextContent = contents.get(path);
-            for (const edit of filePlan.edits) {
-              if (typeof edit?.old !== 'string' || typeof edit?.new !== 'string' || !edit.old) throw new Error('Некорректный edit для ' + path);
-              const occurrences = nextContent.split(edit.old).length - 1;
-              if (occurrences !== 1) throw new Error('Текст для замены в ' + path + ' найден ' + occurrences + ' раз; требуется ровно одно совпадение.');
-              nextContent = nextContent.replace(edit.old, edit.new);
-            }
-          } else if (typeof filePlan.content === 'string') nextContent = filePlan.content;
-          else throw new Error('Для ' + path + ' нужны edits или content.');
-          changes.push({ path, content: nextContent });
+        if (!repositoryContext.files.length) throw new Error('Не удалось упаковать исходники для анализа.');
+
+        if (route.mode === 'repo_read') {
+          const analysisMessages = [
+            { role: 'system', content: buildStageSystemPrompt(user.system_prompt, 'repo_read') },
+            { role: 'user', content: repositoryContext.context }
+          ];
+          answer = await completeOnce(env, modelId, analysisMessages, reportProgress, 'repo_read');
+        } else {
+          const editMessages = [
+            { role: 'system', content: buildStageSystemPrompt(user.system_prompt, 'repo_edit') },
+            { role: 'user', content: repositoryContext.context }
+          ];
+          const proposed = await completeOnce(env, modelId, editMessages, reportProgress, 'repo_edit');
+          const jsonText = proposed.answer.replace(new RegExp('^' + fence + '(?:json)?\\s*', 'i'), '').replace(new RegExp('\\s*' + fence + '$', 'i'), '');
+          const parsed = JSON.parse(jsonText.slice(jsonText.indexOf('{'), jsonText.lastIndexOf('}') + 1));
+          if (!Array.isArray(parsed.files) || !parsed.files.length || parsed.files.length > 40) throw new Error('Модель вернула пустой или слишком большой план изменений.');
+          const contents = new Map(sourceFiles.map(file => [file.path, file.content]));
+          const changes = [];
+          for (const filePlan of parsed.files) {
+            const path = String(filePlan.path || '');
+            if (!contents.has(path)) throw new Error('План содержит путь, который не был прочитан: ' + path);
+            let nextContent;
+            if (Array.isArray(filePlan.edits)) {
+              nextContent = contents.get(path);
+              for (const edit of filePlan.edits) {
+                if (typeof edit?.old !== 'string' || typeof edit?.new !== 'string' || !edit.old) throw new Error('Некорректный edit для ' + path);
+                const occurrences = nextContent.split(edit.old).length - 1;
+                if (occurrences !== 1) throw new Error('Текст для замены в ' + path + ' найден ' + occurrences + ' раз; требуется ровно одно совпадение.');
+                nextContent = nextContent.replace(edit.old, edit.new);
+              }
+            } else if (typeof filePlan.content === 'string') nextContent = filePlan.content;
+            else throw new Error('Для ' + path + ' нужны edits или content.');
+            changes.push({ path, content: nextContent });
+          }
+          const patchText = changes.map(change => {
+            const before = contents.get(change.path).split('\n');
+            const after = change.content.split('\n');
+            let prefix = 0;
+            while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1;
+            let suffix = 0;
+            while (suffix < before.length - prefix && suffix < after.length - prefix
+              && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix += 1;
+            const beforeEnd = before.length - suffix;
+            const afterEnd = after.length - suffix;
+            const start = Math.max(0, prefix - 3);
+            const endBefore = Math.min(before.length, beforeEnd + 3);
+            const endAfter = Math.min(after.length, afterEnd + 3);
+            const removed = before.slice(start, endBefore);
+            const added = after.slice(start, endAfter);
+            return [
+              '--- a/' + change.path, '+++ b/' + change.path,
+              '@@ -' + (start + 1) + ',' + removed.length + ' +' + (start + 1) + ',' + added.length + ' @@',
+              ...before.slice(start, prefix).map(line => ' ' + line),
+              ...before.slice(prefix, beforeEnd).map(line => '-' + line),
+              ...after.slice(prefix, afterEnd).map(line => '+' + line),
+              ...before.slice(beforeEnd, endBefore).map(line => ' ' + line)
+            ].join('\n');
+          }).join('\n\n');
+          const planId = crypto.randomUUID();
+          const branchName = 'bot/' + planId.slice(0, 8);
+          const summary = String(parsed.summary || 'Предложение изменений').slice(0, 1200);
+          const commitMessage = String(parsed.commit_message || 'Apply requested repository changes').slice(0, 180);
+          const prTitle = String(parsed.pr_title || commitMessage).slice(0, 240);
+          const prBody = String(parsed.pr_body || summary).slice(0, 5000);
+          await env.DB.prepare(
+            "INSERT INTO github_edit_plans (id, telegram_user_id, conversation_id, repository, base_ref, base_sha, branch_name, commit_message, pr_title, pr_body, summary, diff_text, files_json, status, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now', '+30 minutes'))"
+          ).bind(planId, user.telegram_user_id, conversation.id, route.repository, route.ref || 'main',
+            index.commit_sha, branchName, commitMessage, prTitle, prBody, summary, patchText,
+            JSON.stringify(changes)).run();
+          answer = {
+            answer: '🧩 Предложение изменений подготовлено. Ничего не записано в GitHub.\n\n' + summary +
+              '\n\nФайлов: ' + changes.length + '\nБазовый commit: ' + index.commit_sha.slice(0, 12) +
+              '\n\nDiff (первые 120 строк каждого файла):\n' + patchText +
+              '\n\nПлан действует 30 минут. Создание PR произойдёт только после подтверждения.',
+            usage: proposed.usage,
+            model: proposed.model,
+            pendingPlanId: planId
+          };
         }
-        const patchText = changes.map(change => {
-          const before = contents.get(change.path).split('\n');
-          const after = change.content.split('\n');
-          let prefix = 0;
-          while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1;
-          let suffix = 0;
-          while (suffix < before.length - prefix && suffix < after.length - prefix
-            && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix += 1;
-          const beforeEnd = before.length - suffix;
-          const afterEnd = after.length - suffix;
-          const start = Math.max(0, prefix - 3);
-          const endBefore = Math.min(before.length, beforeEnd + 3);
-          const endAfter = Math.min(after.length, afterEnd + 3);
-          const removed = before.slice(start, endBefore);
-          const added = after.slice(start, endAfter);
-          return [
-            '--- a/' + change.path, '+++ b/' + change.path,
-            '@@ -' + (start + 1) + ',' + removed.length + ' +' + (start + 1) + ',' + added.length + ' @@',
-            ...before.slice(start, prefix).map(line => ' ' + line),
-            ...before.slice(prefix, beforeEnd).map(line => '-' + line),
-            ...after.slice(prefix, afterEnd).map(line => '+' + line),
-            ...before.slice(beforeEnd, endBefore).map(line => ' ' + line)
-          ].join('\n');
-        }).join('\n\n');
-        const planId = crypto.randomUUID();
-        const branchName = 'bot/' + planId.slice(0, 8);
-        const summary = String(parsed.summary || 'Предложение изменений').slice(0, 1200);
-        const commitMessage = String(parsed.commit_message || 'Apply requested repository changes').slice(0, 180);
-        const prTitle = String(parsed.pr_title || commitMessage).slice(0, 240);
-        const prBody = String(parsed.pr_body || summary).slice(0, 5000);
-        await env.DB.prepare(
-          "INSERT INTO github_edit_plans (id, telegram_user_id, conversation_id, repository, base_ref, base_sha, branch_name, commit_message, pr_title, pr_body, summary, diff_text, files_json, status, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now', '+30 minutes'))"
-        ).bind(planId, user.telegram_user_id, conversation.id, route.repository, route.ref || 'main',
-          index.commit_sha, branchName, commitMessage, prTitle, prBody, summary, patchText,
-          JSON.stringify(changes)).run();
-        answer = {
-          answer: '🧩 Предложение изменений подготовлено. Ничего не записано в GitHub.\n\n' + summary +
-            '\n\nФайлов: ' + changes.length + '\nБазовый commit: ' + index.commit_sha.slice(0, 12) +
-            '\n\nDiff (первые 120 строк каждого файла):\n' + patchText +
-            '\n\nПлан действует 30 минут. Создание PR произойдёт только после подтверждения.',
-          usage: proposed.usage,
-          model: proposed.model,
-          pendingPlanId: planId
-        };
       }
     }
 
@@ -677,6 +679,13 @@ async function handleMessage(env, msg) {
       .bind(user.telegram_user_id).run();
     user.pending_action = '';
   }
+  if (isAgentSystemPromptDocument(raw)) {
+    const prompt = normalizeSystemPrompt(raw);
+    await env.DB.prepare('UPDATE users SET system_prompt = ? WHERE telegram_user_id = ?')
+      .bind(prompt, user.telegram_user_id).run();
+    user.system_prompt = prompt;
+    return showSettings(env, chat, user, '✅ Системный промпт принят и сохранён. Теперь он применяется к этапам анализа и подготовки правок.');
+  }
   if (['start', 'menu', 'help'].includes(cmd)) return sendMenu(env, chat, user);
   const normalizedText = raw.toLowerCase().replace(/ё/g, 'е').replace(/[.!?…]+$/g, '').replace(/\s+/g, ' ').trim();
   if (cmd === 'new' || ['новый диалог', 'начать новый диалог', 'создать новый диалог', 'начни новый диалог'].includes(normalizedText)) {
@@ -699,15 +708,19 @@ async function handleMessage(env, msg) {
     }
   }
   if (cmd === 'prompt') {
-    const prompt = raw.replace(/^\/prompt\s*/i, '').trim();
-    if (!prompt) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Задать системную инструкцию: /prompt текст\nСбросить: /resetprompt\n\nСейчас: ' + (user.system_prompt || '(не задана)'));
-    if (prompt.length > 3000) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Максимальная длина инструкции — 3000 символов.');
+    const promptText = raw.replace(/^\/prompt\s*/i, '').trim();
+    if (!promptText) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Отправь /prompt и текст инструкции либо используй кнопку в настройках.\n\nАктивная инструкция:\n' + getActiveSystemPrompt(user.system_prompt));
+    let prompt;
+    try { prompt = normalizeSystemPrompt(promptText); }
+    catch (error) { return sendText(env.TELEGRAM_BOT_TOKEN, chat, String(error?.message || error)); }
     await env.DB.prepare('UPDATE users SET system_prompt = ? WHERE telegram_user_id = ?').bind(prompt, user.telegram_user_id).run();
-    return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Системная инструкция сохранена.');
+    user.system_prompt = prompt;
+    return showSettings(env, chat, user, '✅ Пользовательская системная инструкция сохранена.');
   }
   if (cmd === 'resetprompt') {
     await env.DB.prepare("UPDATE users SET system_prompt = '' WHERE telegram_user_id = ?").bind(user.telegram_user_id).run();
-    return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Системная инструкция сброшена.');
+    user.system_prompt = '';
+    return showSettings(env, chat, user, 'Стандартная системная инструкция восстановлена.');
   }
   const conversation = await activeChat(env, user);
   return replyToUser(env, user, chat, msg, conversation.id);
