@@ -314,6 +314,12 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
     const conversation = await env.DB.prepare('SELECT * FROM conversations WHERE id = ? AND telegram_user_id = ?').bind(conversationId, user.telegram_user_id).first();
     if (!conversation) throw new Error('Активный диалог не найден. Создай новый диалог и повтори запрос.');
     const route = routeIntent(content, { repository: conversation.github_repository || '', ref: conversation.github_ref || 'main' });
+    if (route.repository && route.mode !== 'repo_list') {
+      await env.DB.prepare('UPDATE conversations SET github_repository = ?, github_ref = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .bind(route.repository, route.ref || conversation.github_ref || 'main', conversation.id).run();
+      conversation.github_repository = route.repository;
+      conversation.github_ref = route.ref || conversation.github_ref || 'main';
+    }
     if (['repo_read', 'repo_edit'].includes(route.mode) && !route.repository) {
       await setStatus('🐙 Укажи репозиторий в формате owner/name или пришли ссылку GitHub.');
       return;
