@@ -173,23 +173,22 @@ async function withProgressHeartbeat(operation, onProgress, label, intervalMs = 
 }
 
 async function completeOnce(env, model, messages, onProgress = async () => {}, stage = 'chat') {
+  const config = getConfig(env);
   const inputTokens = estimateMessagesTokens(messages);
+  const maxTokens = stage === 'select_files' ? config.outputSelectFiles
+    : stage === 'repo_edit' ? config.outputEdit
+    : stage === 'repo_read' ? config.outputFinal
+    : Math.min(config.maxOutputTokens, 2500);
+  const timeoutMs = stage === 'select_files' ? 45000
+    : stage === 'repo_read' || stage === 'repo_edit' ? 120000 : 60000;
   await onProgress(stage === 'chat' ? '🧠 Отправляю запрос модели...' : '🧠 Анализирую содержимое репозитория...');
   const result = await withProgressHeartbeat(() => createCompletion(env.REGCLOUD_API_KEY, {
-    model,
-    messages,
-    maxTokens: stage === 'repo_read' ? 4000 : 2500,
-    temperature: stage === 'repo_read' ? 0.1 : 0.6,
-    retryEmpty: true,
-    timeoutMs: stage === 'repo_read' ? 120000 : 60000,
+    model, messages, maxTokens,
+    temperature: stage === 'repo_read' || stage === 'select_files' || stage === 'repo_edit' ? 0.1 : 0.6,
+    retryEmpty: true, timeoutMs,
     reasoningEffort: env.REASONING_EFFORT || undefined
   }), onProgress, 'Модель REG.RU формирует ответ');
-  return {
-    answer: result.answer,
-    usage: result.usage,
-    model: result.model || model,
-    inputTokens
-  };
+  return { answer: result.answer, usage: result.usage, model: result.model || model, inputTokens };
 }
 async function reportGithubWriteProgress(env, chat, user, text) {
   return presentUi(env, chat, user, '🐙 ' + text, { reply_markup: MENU });
