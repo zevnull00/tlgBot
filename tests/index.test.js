@@ -93,7 +93,7 @@ test('queue consumer retries an update when processing fails', async () => {
   const env = {
     DB: {
       prepare() {
-        return { bind() { return { first: async () => { throw new Error('D1 unavailable'); } }; } };
+        return { bind() { return { run: async () => { throw new Error('D1 unavailable'); } }; } };
       },
     },
   };
