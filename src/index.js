@@ -206,6 +206,35 @@ async function handleCallback(env, cb) {
   }
   await answerCallback(env.TELEGRAM_BOT_TOKEN, cb.id, '');
   const data = parsed.data;
+  if (data.startsWith('githubplan:cancel:')) {
+    const planId = data.slice('githubplan:cancel:'.length);
+    await env.DB.prepare("UPDATE github_edit_plans SET status = 'cancelled' WHERE id = ? AND telegram_user_id = ? AND status = 'pending'")
+      .bind(planId, user.telegram_user_id).run();
+    return presentUi(env, chat, user, 'Предложение изменений отменено. В GitHub ничего не записывалось.', { reply_markup: MENU });
+  }
+  if (data.startsWith('githubplan:create:')) {
+    const planId = data.slice('githubplan:create:'.length);
+    const plan = await env.DB.prepare(
+      "SELECT * FROM github_edit_plans WHERE id = ? AND telegram_user_id = ? AND status = 'pending' AND expires_at > CURRENT_TIMESTAMP"
+    ).bind(planId, user.telegram_user_id).first();
+    if (!plan) return presentUi(env, chat, user, 'План не найден, истёк или уже обработан. Подготовь изменения заново.', { reply_markup: MENU });
+    await reportGithubWriteProgress(env, chat, user, 'Создаю отдельную ветку и Pull Request...');
+    try {
+      const result = await executeGithubCommitFiles(env.GITHUB_TOKEN, {
+        repository: plan.repository, base_branch: plan.base_ref, base_sha: plan.base_sha,
+        branch_name: plan.branch_name, commit_message: plan.commit_message,
+        files: JSON.parse(plan.files_json),
+        pull_request: { title: plan.pr_title, body: plan.pr_body, draft: true }
+      });
+      await env.DB.prepare("UPDATE github_edit_plans SET status = 'created' WHERE id = ? AND status = 'pending'").bind(planId).run();
+      return presentUi(env, chat, user,
+        '✅ Pull Request создан.\n\n' + plan.repository + '\n' + result.pull_request?.url +
+        '\nCommit: ' + result.commit_sha,
+        { reply_markup: { inline_keyboard: [[{ text: 'Открыть Pull Request', url: result.pull_request?.url }], [{ text: '↩️ Меню', callback_data: 'menu' }]] } });
+    } catch (error) {
+      return presentUi(env, chat, user, '❌ Не удалось создать PR: ' + String(error?.message || error).slice(0, 1000), { reply_markup: MENU });
+    }
+  }
   if (data === 'menu') return sendMenu(env, chat, user);
   if (data === 'settings') return showSettings(env, chat, user);
   if (data === 'githubstatus') {
