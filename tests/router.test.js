@@ -2,12 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { routeIntent, isRepositoryListRequest } from '../src/router.js';
 
-test('repository list requires an explicit verb', () => {
+test('repository list requires a direct repository-list request', () => {
   assert.equal(isRepositoryListRequest('Покажи мои репозитории GitHub'), true);
+  assert.equal(isRepositoryListRequest('Покажи список моих репозиториев'), true);
+  assert.equal(isRepositoryListRequest('список моих репозиториев GitHub'), true);
   assert.equal(isRepositoryListRequest('list my GitHub repos'), true);
   assert.equal(isRepositoryListRequest('my repo is returning an error'), false);
   assert.equal(isRepositoryListRequest('расскажи про my repo'), false);
   assert.equal(isRepositoryListRequest('список файлов репозитория'), false);
+  assert.equal(isRepositoryListRequest('Покажи список файлов репозитория в GitHub'), false);
+  assert.equal(routeIntent('Покажи список файлов репозитория в GitHub').mode, 'chat');
+
+  const promptText = '=== ОСНОВНОЙ (все этапы) ===\nТы работаешь с GitHub-репозиториями.\n=== ДОБАВКА: выбор файлов ===\nДаны вопрос и список файлов.\n=== ДОБАВКА: ответ ===\nОтветь по файлам.\n=== ДОБАВКА: подготовка правок ===\nПодготовь правки.';
+  assert.equal(routeIntent(promptText).mode, 'chat');
 });
 
 test('routes ordinary questions to chat without GitHub intent', () => {

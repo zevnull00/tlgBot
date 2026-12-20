@@ -3,11 +3,16 @@ const GITHUB_LINK = /https?:\/\/github\.com\//i;
 
 export function isRepositoryListRequest(text) {
   const value = String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
-  const ruVerb = /(покажи|показать|выведи|вывести|перечисли|перечислить|список)/i.test(value);
-  const ruRepo = /репозитори\w*/i.test(value) && /(мои?|мой|аккаунт|github)/i.test(value);
-  const enList = /\b(show|list|display)\b/i.test(value);
-  const enRepo = /\brepos?\b/i.test(value);
-  return (ruVerb && ruRepo) || (enList && enRepo);
+  const ruRequests = [
+    /^(?:покажи|показать|выведи|вывести|перечисли|перечислить)\s+(?:(?:мне|все|мои|мой)\s+)*(?:репозитори\w*|репо\w*)(?:\s+(?:в|на)\s+github)?[.!?]*$/i,
+    /^(?:(?:покажи|выведи)\s+)?(?:список|перечень)\s+(?:(?:всех|моих)\s+)?репозитори\w*(?:\s+(?:в|на)\s+github)?[.!?]*$/i,
+    /^(?:какие|сколько)\s+(?:у\s+меня\s+)?(?:есть\s+)?репозитори\w*(?:\s+(?:в|на)\s+github)?[?!.]*$/i
+  ];
+  const enRequests = [
+    /^(?:show|list|display)\s+(?:(?:all|my)\s+)*(?:github\s+)?repos?(?:itories)?[.!?]*$/i,
+    /^(?:show|list|display)\s+(?:(?:all|my)\s+)*github\s+repositories[.!?]*$/i
+  ];
+  return ruRequests.some(pattern => pattern.test(value)) || enRequests.some(pattern => pattern.test(value));
 }
 
 export function routeIntent(text, { repository = '', ref = 'main' } = {}) {
