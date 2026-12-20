@@ -220,7 +220,7 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
   }
   const result = {
     status: responseData.status,
-    data: compactData,
+    data: payload,
     ...(responseHeaders.get('x-oauth-scopes') ? { token_scopes: responseHeaders.get('x-oauth-scopes') } : {}),
     ...(nextMatch ? { next_page: new URL(nextMatch[1]).pathname + new URL(nextMatch[1]).search } : {})
   };
