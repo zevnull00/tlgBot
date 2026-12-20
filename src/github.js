@@ -184,27 +184,31 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
   let payload = responseData.raw;
   try { payload = responseData.raw ? JSON.parse(responseData.raw) : null; } catch {}
   const nextLink = responseHeaders.get('link') || '';
-  const nextMatch = nextLink.match(/<([^>]+)>;\s*rel="next"/);
-  let result = {
+  const nextMatch = nextLink.match(/<([^>]+)>;\\s*rel="next"/);
+  const compact = value => {
+    if (Array.isArray(value)) return value.map(compact);
+    if (!value || typeof value !== 'object') return value;
+    const output = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (item == null || item === '' || key === 'node_id' || key === '_links') continue;
+      if (key.endsWith('_url') && key !== 'html_url') continue;
+      if (key === 'owner' || key === 'user') {
+        if (item && typeof item === 'object' && item.login) output[key] = item.login;
+        continue;
+      }
+      output[key] = compact(item);
+    }
+    return output;
+  };
+  const compactData = compact(payload);
+  const result = {
     status: responseData.status,
-    data: payload,
+    data: compactData,
     ...(responseHeaders.get('x-oauth-scopes') ? { token_scopes: responseHeaders.get('x-oauth-scopes') } : {}),
     ...(nextMatch ? { next_page: new URL(nextMatch[1]).pathname + new URL(nextMatch[1]).search } : {})
   };
-  let output = JSON.stringify(result);
-  const responseLimit = Math.max(MAX_RESPONSE_CHARS, Math.min(1000000, Number(input.response_limit) || MAX_RESPONSE_CHARS));
-  if (output.length > responseLimit) {
-    const serializedData = JSON.stringify(payload);
-    output = JSON.stringify({
-      status: responseData.status,
-      truncated: true,
-      data_excerpt: serializedData.slice(0, responseLimit - 600),
-      ...(result.next_page ? { next_page: result.next_page } : {}),
-      hint: 'Ответ безопасно сокращён. Запроси конкретный ресурс, файл или диапазон строк.'
-    });
-  }
-  return output;
-}
+  return JSON.stringify(result);
+
 
 
 export function isRepositoryListRequest(text) {
