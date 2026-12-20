@@ -434,20 +434,6 @@ async function replyToUser(env, user, chat, msg) {
         current: { role: 'user', content: currentMessage?.content || content },
         maxChars: 100000
       });
-      /* Legacy GitHub flow temporarily keeps its instruction until deterministic routing lands. */
-      if (env.GITHUB_TOKEN) messages.splice(user.system_prompt ? 1 : 0, 0, { role: 'system', content: GITHUB_AGENT_INSTRUCTIONS + '\\nGitHub-интеграция включена.' });
-      else messages.splice(user.system_prompt ? 1 : 0, 0, { role: 'system', content: GITHUB_AGENT_INSTRUCTIONS + '\\nGitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.' });
-      /*
-      messages.push({
-        role: 'system',
-        content: GITHUB_AGENT_INSTRUCTIONS + (env.GITHUB_TOKEN
-          ? '\nGitHub-интеграция включена.'
-          : '\nGitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.')
-      });
-      for (const row of (result.results || []).reverse()) {
-        messages.push({ role: row.role, content: row.content });
-      }
-
       await reportProgress('🧠 Отправляю запрос выбранной модели...');
       answer = await completeWithAgent(
         env,
