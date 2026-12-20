@@ -218,10 +218,12 @@ async function handleCallback(env, cb) {
   }
   if (data.startsWith('githubplan:create:')) {
     const planId = data.slice('githubplan:create:'.length);
-    const plan = await env.DB.prepare(
-      "SELECT * FROM github_edit_plans WHERE id = ? AND telegram_user_id = ? AND status = 'pending' AND expires_at > CURRENT_TIMESTAMP"
-    ).bind(planId, user.telegram_user_id).first();
-    if (!plan) return presentUi(env, chat, user, 'План не найден, истёк или уже обработан. Подготовь изменения заново.', { reply_markup: MENU });
+    const claim = await env.DB.prepare("UPDATE github_edit_plans SET status = 'creating' WHERE id = ? AND telegram_user_id = ? AND status = 'pending' AND expires_at > CURRENT_TIMESTAMP")
+      .bind(planId, user.telegram_user_id).run();
+    if (Number(claim?.meta?.changes || 0) !== 1) return presentUi(env, chat, user, 'План не найден, истёк или уже обрабатывается. Подготовь изменения заново.', { reply_markup: MENU });
+    const plan = await env.DB.prepare("SELECT * FROM github_edit_plans WHERE id = ? AND telegram_user_id = ? AND status = 'creating'")
+      .bind(planId, user.telegram_user_id).first();
+    if (!plan) return presentUi(env, chat, user, 'Не удалось загрузить сохранённый план.', { reply_markup: MENU });
     await reportGithubWriteProgress(env, chat, user, 'Создаю отдельную ветку и Pull Request...');
     try {
       const result = await executeGithubCommitFiles(env.GITHUB_TOKEN, {
@@ -230,12 +232,13 @@ async function handleCallback(env, cb) {
         files: JSON.parse(plan.files_json),
         pull_request: { title: plan.pr_title, body: plan.pr_body, draft: true }
       });
-      await env.DB.prepare("UPDATE github_edit_plans SET status = 'created' WHERE id = ? AND status = 'pending'").bind(planId).run();
+      await env.DB.prepare("UPDATE github_edit_plans SET status = 'created' WHERE id = ? AND status = 'creating'").bind(planId).run();
       return presentUi(env, chat, user,
         '✅ Pull Request создан.\n\n' + plan.repository + '\n' + result.pull_request?.url +
         '\nCommit: ' + result.commit_sha,
         { reply_markup: { inline_keyboard: [[{ text: 'Открыть Pull Request', url: result.pull_request?.url }], [{ text: '↩️ Меню', callback_data: 'menu' }]] } });
     } catch (error) {
+      await env.DB.prepare("UPDATE github_edit_plans SET status = 'pending' WHERE id = ? AND status = 'creating'").bind(planId).run().catch(() => {});
       return presentUi(env, chat, user, '❌ Не удалось создать PR: ' + String(error?.message || error).slice(0, 1000), { reply_markup: MENU });
     }
   }
