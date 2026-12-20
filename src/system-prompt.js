@@ -20,7 +20,7 @@ export function buildStageSystemPrompt(customPrompt = '', stage = 'chat') {
 
 export function isAgentSystemPromptDocument(value) {
   const text = String(value || '');
-  return /^\s*===\s*ОСНОВНОЕ\b/im.test(text)
+  return /^\s*===\s*ОСНОВНО/im.test(text)
     && /===\s*ДОБАВКА:\s*выбор файлов/i.test(text)
     && /===\s*ДОБАВКА:\s*ответ/i.test(text)
     && /===\s*ДОБАВКА:\s*подготовка правок/i.test(text);

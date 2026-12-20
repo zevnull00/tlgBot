@@ -517,7 +517,12 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
             { role: 'user', content: repositoryContext.context }
           ];
           const proposed = await completeOnce(env, modelId, editMessages, reportProgress, 'repo_edit');
-          const jsonText = proposed.answer.replace(new RegExp('^' + fence + '(?:json)?\\s*', 'i'), '').replace(new RegExp('\\s*' + fence + '$', 'i'), '');
+          let jsonText = proposed.answer.trim();
+          if (jsonText.startsWith(fence)) {
+            jsonText = jsonText.slice(fence.length).trim();
+            if (jsonText.toLowerCase().startsWith('json')) jsonText = jsonText.slice(4).trim();
+            if (jsonText.endsWith(fence)) jsonText = jsonText.slice(0, -fence.length).trim();
+          }
           const parsed = JSON.parse(jsonText.slice(jsonText.indexOf('{'), jsonText.lastIndexOf('}') + 1));
           if (!Array.isArray(parsed.files) || !parsed.files.length || parsed.files.length > 40) throw new Error('Модель вернула пустой или слишком большой план изменений.');
           const contents = new Map(sourceFiles.map(file => [file.path, file.content]));
