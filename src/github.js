@@ -457,7 +457,6 @@ export async function executeGithubIndexRepository(token, args, fileCache = new 
   const tree = parseGithubToolOutput(await executeGithubRequest(token, {
     method: 'GET',
     path: '/repos/' + repository + '/git/trees/' + encodeURIComponent(treeSha) + '?recursive=1',
-    response_limit: 1000000
   }, fileCache));
   if (tree?.data_excerpt) throw new Error('Git Tree репозитория превышает безопасный размер ответа. Используй поиск по путям и раздели исследование на части.');
   const entries = Array.isArray(tree?.tree) ? tree.tree
@@ -571,7 +570,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
       ', name: ' + JSON.stringify(repoName) + ') { ' + fields + ' } }';
     try {
       const output = await executeGithubRequest(token, {
-        method: 'POST', path: '/graphql', body: { query }, response_limit: 1000000
+        method: 'POST', path: '/graphql', body: { query }
       }, fileCache);
       const graph = parseGithubToolOutput(output);
       const repoData = graph?.data?.repository;
