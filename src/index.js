@@ -473,104 +473,25 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
         }
         if (!selected.length) throw new Error('В репозитории не найдено подходящих текстовых файлов для чтения.');
         await reportProgress('🐙 GitHub: читаю ' + selected.length + ' файлов...');
-        const read = await executeGithubReadFiles(env.GITHUB_TOKEN, {
-          repository: route.repository, ref: index.commit_sha, paths: selected.map(file => file.path)
-        }, fileCache, env.DB);
-        const packed = packRepositoryFiles((read.files || []).map(file => ({
-          path: file.path, content: file.content
-        })), {
-          maxTokens: config.repoContextTokens,
-          question: content, repository: route.repository, commitSha: index.commit_sha
-        });
-        const repoMessages = [
-          { role: 'system', content: 'Ты анализируешь исходный код репозитория. Отвечай по-русски. Опирайся только на предоставленные файлы; явно называй пробелы в данных. Если нужны дополнительные фрагменты, в начале ответа перечисли до пяти строк NEED: путь:начало-конец.' },
-          { role: 'user', content: packed.context }
-        ];
-        const budgetInput = estimateMessagesTokens(repoMessages);
-        const taskInputBudget = config.maxTaskInputTokens;
-        let taskInputUsed = smallRepository ? 0 : estimateMessagesTokens(selectorMessages);
-        if (taskInputUsed + budgetInput > taskInputBudget) throw new Error('Исчерпан бюджет входных токенов задачи. Сузь запрос или уменьши размер репозитория.');
-        taskInputUsed += budgetInput;
-        console.log(JSON.stringify({
-          mode: 'repo_read', stage: 'context', repository: route.repository,
-          files_selected: selected.length, files_included: packed.files.length,
-          files_omitted: packed.omitted.length, input_tokens_estimated: budgetInput,
-          task_input_tokens_estimated: taskInputUsed, context_budget_tokens: config.repoContextTokens
-        }));
-        answer = await completeOnce(env, modelId, repoMessages, reportProgress, 'repo_read');
-        taskInputUsed += answer.inputTokens;
-        const needMatch = answer.answer.match(/(?:^|\\n)NEED:\\s*([^:\\n]+):(\\d+)-(\\d+)/gi);
-        const needs = [];
-        for (const raw of needMatch || []) {
-          const match = raw.match(/NEED:\\s*([^:\\n]+):(\\d+)-(\\d+)/i);
-          if (!match) continue;
-          const path = match[1].trim();
-          const startLine = Math.max(1, Number(match[2]) || 1);
-          const endLine = Math.min(startLine + 179, Math.max(startLine, Number(match[3]) || startLine));
-          if (files.some(file => file.path === path) && !needs.some(item => item.path === path)) {
-            needs.push({ path, startLine, endLine });
-          }
-          if (needs.length >= 5) break;
-        }
-        if (needs.length) {
-          await reportProgress('🐙 GitHub: дочитываю ' + needs.length + ' дополнительных фрагментов...');
-          const extraPayloads = await Promise.all(needs.map(need =>
-            executeGithubReadFiles(env.GITHUB_TOKEN, {
-              repository: route.repository, ref: index.commit_sha,
-              paths: [need.path], start_line: need.startLine, end_line: need.endLine
-            }, fileCache, env.DB)
-          ));
-          const additions = extraPayloads.flatMap(payload => (payload.files || []).map(file => ({
-            path: file.path + ' [строки ' + file.start_line + '–' + file.end_line + ' из ' + file.total_lines + ']',
-            content: file.content
-          })));
-          const extraTokens = extraPayloads.reduce((sum, payload) => sum + estimateMessagesTokens([{ role: 'user', content: (payload.files || []).map(file => file.content || '').join('\\n') }]), 0);
-          if (taskInputUsed + extraTokens > taskInputBudget) throw new Error('Для дополнительных фрагментов не хватило бюджета входных токенов; даю ответ по уже прочитанным файлам.');
-          taskInputUsed += extraTokens;
-          const expanded = packRepositoryFiles([
-            ...packed.files.map(file => ({ path: file.path, content: file.content })),
-            ...additions
-          ], {
-            maxTokens: config.repoContextTokens,
-            question: content, repository: route.repository, commitSha: index.commit_sha
-          });
-          const secondMessages = [
-            ...repoMessages.slice(0, 1),
-            { role: 'user', content: expanded.context + '\\n\\nДополни предыдущий анализ. Ответь обязательно; если данных всё ещё не хватает, перечисли ограничения обычным текстом без новых NEED.' }
-          ];
-          const secondInputTokens = estimateMessagesTokens(secondMessages);
-          if (taskInputUsed + secondInputTokens > taskInputBudget) {
-            console.warn(JSON.stringify({ mode: 'repo_read', stage: 'need_skipped', reason: 'task_input_budget', task_input_tokens_estimated: taskInputUsed, next_call_tokens: secondInputTokens, task_budget_tokens: taskInputBudget }));
-            answer.answer += '\\n\\nНе удалось дочитать дополнительные фрагменты: исчерпан общий бюджет входных токенов. Вывод сделан по уже прочитанным файлам.';
-          } else {
-          taskInputUsed += secondInputTokens;
-          answer = await completeOnce(env, modelId, secondMessages, reportProgress, 'repo_read');
-          taskInputUsed += answer.inputTokens;
-          console.log(JSON.stringify({
-            mode: 'repo_read', stage: 'need', files_requested: needs.length,
-            input_tokens_estimated: estimateMessagesTokens(secondMessages),
-            context_budget_tokens: config.repoContextTokens,
-            task_input_tokens_estimated: taskInputUsed
-          }));
-          }
-        }
-        answer.model = modelId;
-      } else {
-        if (!env.GITHUB_TOKEN) throw new Error('GitHub-интеграция не настроена: отсутствует Secret GITHUB_TOKEN.');
-        await reportProgress('✏️ Готовлю предложение изменений; запись в GitHub пока не выполняется...');
-        const fileCache = new Map();
-        const index = await executeGithubIndexRepository(env.GITHUB_TOKEN, {
-          repository: route.repository, ref: route.ref || 'main'
-        }, fileCache, env.DB);
+        const editCandidateFiles = (index.files || []).filter(file => {
+          const path = String(file.path || '').replaceAll('\\', '/').toLowerCase();
+          const base = path.split('/').at(-1) || '';
+          if (path.split('/').some(part => ['node_modules', 'dist', 'build', 'vendor', '.git'].includes(part))) return false;
+          if (/^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|cargo\.lock|poetry\.lock|composer\.lock)$/i.test(base)) return false;
+          if (/\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|woff2?|ttf|otf|eot|mp[34]|map)$/i.test(base)) return false;
+          return !base.endsWith('.min.js');
+        }).slice(0, 10);
+        if (!editCandidateFiles.length) throw new Error('В репозитории нет подходящих текстовых файлов для изменения.');
         const read = await executeGithubReadFiles(env.GITHUB_TOKEN, {
           repository: route.repository, ref: index.commit_sha,
-          paths: (index.files || []).slice(0, 10).map(file => file.path)
+          paths: editCandidateFiles.map(file => file.path)
         }, fileCache, env.DB);
         const sourceFiles = (read.files || []).filter(file => typeof file.content === 'string' && !file.error);
         const editContext = packRepositoryFiles(sourceFiles, {
           maxTokens: Math.min(config.repoContextTokens, 20000),
           question: content, repository: route.repository, commitSha: index.commit_sha
         });
+        if (!editContext.files.length) throw new Error('Не удалось упаковать исходники для подготовки изменений.');
         const editMessages = [
           { role: 'system', content: 'Ты предлагаешь безопасный набор изменений в репозитории. Верни только JSON: {"summary":"...","files":[{"path":"...","edits":[{"old":"точный старый текст","new":"новый текст"}]} или {"path":"...","content":"полное новое содержимое"}],"commit_message":"...","pr_title":"...","pr_body":"..."}. Для существующих файлов предпочитай edits. Не удаляй файлы. Все пути должны быть из исходников. Не утверждай, что изменения уже внесены.' },
           { role: 'user', content: editContext.context }
