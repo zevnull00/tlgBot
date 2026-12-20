@@ -623,7 +623,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
             ref: commitSha, start_line: String(startLine), end_line: String(endLine)
           });
           const filePath = '/repos/' + repository + '/contents/' + encodeGithubPath(path);
-          const output = await executeGithubRequest(token, {
+          const output = await executeGithubRequestObject(token, {
             method: 'GET', path: filePath + '?' + query.toString()
           }, fileCache);
           const data = output;
