@@ -449,11 +449,15 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
           { role: 'user', content: packed.context }
         ];
         const budgetInput = estimateMessagesTokens(repoMessages);
+        const taskInputBudget = config.maxTaskInputTokens;
+        let taskInputUsed = smallRepository ? 0 : estimateMessagesTokens(selectorMessages);
+        if (taskInputUsed + budgetInput > taskInputBudget) throw new Error('Исчерпан бюджет входных токенов задачи. Сузь запрос или уменьши размер репозитория.');
+        taskInputUsed += budgetInput;
         console.log(JSON.stringify({
           mode: 'repo_read', stage: 'context', repository: route.repository,
           files_selected: selected.length, files_included: packed.files.length,
           files_omitted: packed.omitted.length, input_tokens_estimated: budgetInput,
-          context_budget_tokens: config.repoContextTokens
+          task_input_tokens_estimated: taskInputUsed, context_budget_tokens: config.repoContextTokens
         }));
         answer = await completeOnce(env, modelId, repoMessages, reportProgress, 'repo_read');
         const needMatch = answer.answer.match(/(?:^|\\n)NEED:\\s*([^:\\n]+):(\\d+)-(\\d+)/gi);
@@ -464,7 +468,7 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
           const path = match[1].trim();
           const startLine = Math.max(1, Number(match[2]) || 1);
           const endLine = Math.min(startLine + 179, Math.max(startLine, Number(match[3]) || startLine));
-          if (selected.some(file => file.path === path) && !needs.some(item => item.path === path)) {
+          if (files.some(file => file.path === path) && !needs.some(item => item.path === path)) {
             needs.push({ path, startLine, endLine });
           }
           if (needs.length >= 5) break;
@@ -481,6 +485,9 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
             path: file.path + ' [строки ' + file.start_line + '–' + file.end_line + ' из ' + file.total_lines + ']',
             content: file.content
           })));
+          const extraTokens = extraPayloads.reduce((sum, payload) => sum + estimateMessagesTokens([{ role: 'user', content: (payload.files || []).map(file => file.content || '').join('\\n') }]), 0);
+          if (taskInputUsed + extraTokens > taskInputBudget) throw new Error('Для дополнительных фрагментов не хватило бюджета входных токенов; даю ответ по уже прочитанным файлам.');
+          taskInputUsed += extraTokens;
           const expanded = packRepositoryFiles([
             ...packed.files.map(file => ({ path: file.path, content: file.content })),
             ...additions
@@ -492,6 +499,9 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
             ...repoMessages.slice(0, 1),
             { role: 'user', content: expanded.context + '\\n\\nДополни предыдущий анализ. Ответь обязательно; если данных всё ещё не хватает, перечисли ограничения обычным текстом без новых NEED.' }
           ];
+          const secondInputTokens = estimateMessagesTokens(secondMessages);
+          if (taskInputUsed + secondInputTokens > taskInputBudget) throw new Error('Исчерпан общий бюджет входных токенов для второго анализа.');
+          taskInputUsed += secondInputTokens;
           answer = await completeOnce(env, modelId, secondMessages, reportProgress, 'repo_read');
           console.log(JSON.stringify({
             mode: 'repo_read', stage: 'need', files_requested: needs.length,
