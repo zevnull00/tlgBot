@@ -2,6 +2,51 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCompletion, getModels } from '../src/regcloud.js';
 import { extractGithubToolCalls } from '../src/github.js';
+import { cleanModelText } from '../src/regcloud.js';
+
+test('empty length completion retries with more tokens and unchanged messages', async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    const data = requests.length === 1
+      ? { choices: [{ message: { content: '' }, finish_reason: 'length' }], usage: { prompt_tokens: 4, completion_tokens: 100 } }
+      : { choices: [{ message: { content: 'complete answer' }, finish_reason: 'stop' }], usage: { prompt_tokens: 4, completion_tokens: 3 } };
+    return new Response(JSON.stringify(data), { status: 200 });
+  };
+  const messages = [{ role: 'system', content: 'rules' }, { role: 'user', content: 'original question' }];
+  try {
+    const result = await createCompletion('api-key', { model: 'test-model', messages, maxTokens: 2000 });
+    assert.equal(result.answer, 'complete answer');
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0].messages, requests[1].messages);
+    assert.equal(requests[0].max_tokens, 2000);
+    assert.equal(requests[1].max_tokens, 4000);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('provider requests never contain legacy tool protocol', async () => {
+  let payload;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, options) => {
+    payload = JSON.parse(options.body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }), { status: 200 });
+  };
+  try {
+    const result = await createCompletion('api-key', { model: 'test-model', messages: [{ role: 'user', content: 'hello' }] });
+    assert.equal(result.answer, 'ok');
+    assert.equal(payload.tools, undefined);
+    assert.equal(payload.tool_choice, undefined);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('rejects messages containing tool protocol before sending a request', async () => {
+  await assert.rejects(() => createCompletion('api-key', { model: 'test-model', messages: [{ role: 'tool', content: '{}' }] }), /запрещённый tool-протокол/);
+});
+
+test('cleans hidden reasoning blocks from the returned answer', () => {
+  assert.equal(cleanModelText('Ответ<think>private reasoning</think> готов'), 'Ответ готов');
+});
 
 test('REG.RU completion requests have a bounded timeout signal', async () => {
   const originalFetch = globalThis.fetch;
