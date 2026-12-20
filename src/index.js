@@ -600,9 +600,26 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
         const patchText = changes.map(change => {
           const before = contents.get(change.path).split('\n');
           const after = change.content.split('\n');
-          return '--- a/' + change.path + '\n+++ b/' + change.path +
-            '\n@@ preview (полное сравнение) @@\n-' + before.slice(0, 120).join('\n-') +
-            '\n+' + after.slice(0, 120).join('\n+');
+          let prefix = 0;
+          while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1;
+          let suffix = 0;
+          while (suffix < before.length - prefix && suffix < after.length - prefix
+            && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix += 1;
+          const beforeEnd = before.length - suffix;
+          const afterEnd = after.length - suffix;
+          const start = Math.max(0, prefix - 3);
+          const endBefore = Math.min(before.length, beforeEnd + 3);
+          const endAfter = Math.min(after.length, afterEnd + 3);
+          const removed = before.slice(start, endBefore);
+          const added = after.slice(start, endAfter);
+          return [
+            '--- a/' + change.path, '+++ b/' + change.path,
+            '@@ -' + (start + 1) + ',' + removed.length + ' +' + (start + 1) + ',' + added.length + ' @@',
+            ...before.slice(start, prefix).map(line => ' ' + line),
+            ...before.slice(prefix, beforeEnd).map(line => '-' + line),
+            ...after.slice(prefix, afterEnd).map(line => '+' + line),
+            ...before.slice(beforeEnd, endBefore).map(line => ' ' + line)
+          ].join('\n');
         }).join('\n\n');
         const planId = crypto.randomUUID();
         const branchName = 'bot/' + planId.slice(0, 8);
