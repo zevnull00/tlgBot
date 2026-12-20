@@ -32,6 +32,9 @@ export function routeIntent(text, { repository = '', ref = 'main' } = {}) {
 
   const match = value.match(REPOSITORY);
   const repo = match?.[1] || repository || null;
+  if (GITHUB_LINK.test(value) && match) {
+    return { mode: 'repo_read', repository: match[1], ref: ref || 'main', needsRepository: false };
+  }
   const edit = /^\/fix\b/i.test(value)
     || /(исправь|измени|добавь|создай\s+(pull\s+request|pr|коммит)|сделай\s+коммит)/i.test(normalized)
     || /\b(fix|change|modify|add|create\s+(pull\s+request|pr|commit))\b/i.test(normalized);
