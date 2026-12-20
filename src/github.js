@@ -592,7 +592,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
       const output = await executeGithubRequestObject(token, {
         method: 'POST', path: '/graphql', body: { query }
       }, fileCache);
-      const graph = output;
+      const graph = parseGithubToolOutput(output);
       const repoData = graph?.data?.repository;
       for (const item of aliases) {
         const blob = repoData?.[item.alias];
@@ -626,7 +626,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
           const output = await executeGithubRequestObject(token, {
             method: 'GET', path: filePath + '?' + query.toString()
           }, fileCache);
-          const data = output;
+          const data = parseGithubToolOutput(output);
           const cacheUrl = new URL(filePath, API_BASE);
           cacheUrl.searchParams.set('ref', commitSha);
           const responseData = fileCache.get(cacheUrl.toString());
