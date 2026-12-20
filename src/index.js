@@ -1,5 +1,5 @@
 import { answerCallback, deleteMessage, downloadTelegramFile, editText, editReplyMarkup, replaceUiMessage, sendText, sendTyping } from './telegram.js';
-import { createCompletion, getModels } from './regcloud.js';
+import { createCompletion, getModels } from './llm.js';
 import { buildChatContext } from './chat-context.js';
 import { getConfig } from './config.js';
 import { routeIntent } from './router.js';
