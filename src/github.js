@@ -1,7 +1,4 @@
 const API_BASE = 'https://api.github.com';
-const MAX_RESPONSE_CHARS = 14000;
-const MAX_FILE_CHUNK_CHARS = 9000;
-const MAX_FILE_CHUNK_LINES = 180;
 
 const MAX_RESPONSE_CHARS = 14000;
 const MAX_FILE_CHUNK_CHARS = 9000;
