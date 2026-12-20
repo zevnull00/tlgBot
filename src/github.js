@@ -33,7 +33,8 @@ export async function listAuthenticatedUserRepositories(token, options = {}) {
       name: String(repository.full_name || repository.name || 'Без названия'),
       description: repository.description == null ? '' : String(repository.description),
       url: String(repository.html_url || ''),
-      updatedAt: String(repository.updated_at || '')
+      updatedAt: String(repository.updated_at || ''),
+      defaultBranch: String(repository.default_branch || 'main')
     })));
     const link = response.headers.get('link') || '';
     const next = link.match(/<([^>]+)>;\s*rel="next"/);
@@ -680,3 +681,41 @@ export async function executeGithubCommitFiles(token, args) {
   };
 }
 
+export async function createGithubRepository(token, { name, description = '', isPrivate = true } = {}) {
+  const normalizedToken = String(token || '').trim();
+  const repositoryName = String(name || '').trim();
+  if (!normalizedToken) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
+  if (!/^[A-Za-z0-9_.-]{1,100}$/.test(repositoryName) || repositoryName === '.' || repositoryName === '..') {
+    throw new Error('Недопустимое имя репозитория GitHub.');
+  }
+  const response = await fetch(API_BASE + '/user/repos', {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer ' + normalizedToken,
+      'user-agent': GITHUB_USER_AGENT,
+      accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'content-type': 'application/json'
+    },
+    body: JSON.stringify({
+      name: repositoryName,
+      description: String(description || '').slice(0, 350),
+      private: Boolean(isPrivate),
+      auto_init: true
+    }),
+    signal: AbortSignal.timeout(20000)
+  });
+  let payload = {};
+  try { payload = await response.json(); } catch {}
+  if (!response.ok) {
+    const message = String(payload?.message || response.statusText || 'Unknown error');
+    if (response.status === 403) throw new Error('GitHub запретил создание репозитория. Проверь разрешение токена на создание репозиториев и доступ к аккаунту. ' + message);
+    throw new Error('GitHub API HTTP ' + response.status + ': ' + message);
+  }
+  return {
+    name: String(payload.full_name || payload.name || repositoryName),
+    url: String(payload.html_url || ''),
+    defaultBranch: String(payload.default_branch || 'main'),
+    private: Boolean(payload.private)
+  };
+}
