@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { routeIntent, isRepositoryListRequest } from '../src/router.js';
 
-test('repository list requires a direct repository-list request', () => {
+test('repository list recognizes explicit list and available-repository requests', () => {
   assert.equal(isRepositoryListRequest('Покажи мои репозитории GitHub'), true);
   assert.equal(isRepositoryListRequest('Покажи список моих репозиториев'), true);
   assert.equal(isRepositoryListRequest('список моих репозиториев GitHub'), true);
   assert.equal(isRepositoryListRequest('list my GitHub repos'), true);
+  assert.equal(isRepositoryListRequest('Прочитай доступные тебе репозитории'), true);
+  assert.equal(isRepositoryListRequest('На гитхаб. Прочитай доступные тебе репозитории.'), true);
+  assert.equal(isRepositoryListRequest('show available repositories'), true);
   assert.equal(isRepositoryListRequest('my repo is returning an error'), false);
   assert.equal(isRepositoryListRequest('расскажи про my repo'), false);
   assert.equal(isRepositoryListRequest('список файлов репозитория'), false);
@@ -26,6 +29,28 @@ test('routes explicit repository reading with URL or owner/name', () => {
   assert.equal(routeIntent('Проанализируй https://github.com/acme/widget').mode, 'repo_read');
   assert.equal(routeIntent('найди баг в acme/widget').repository, 'acme/widget');
   assert.equal(routeIntent('прочитай файлы').mode, 'chat');
+});
+
+test('a bare owner/repository reference selects and reads that repository', () => {
+  assert.deepEqual(routeIntent('zevnull00/tlgBot'), {
+    mode: 'repo_read',
+    repository: 'zevnull00/tlgBot',
+    ref: 'main',
+    needsRepository: false
+  });
+  assert.equal(routeIntent('https://github.com/zevnull00/tlgBot').mode, 'repo_read');
+});
+
+test('repository name without owner is routed to GitHub and asks for resolution', () => {
+  const route = routeIntent('Прочитай репозиторий tlgBot');
+  assert.equal(route.mode, 'repo_read');
+  assert.equal(route.repository, null);
+  assert.equal(route.needsRepository, true);
+});
+
+test('a selected repository is reused for follow-up read requests', () => {
+  assert.equal(routeIntent('Прочитай исходники', { repository: 'zevnull00/tlgBot' }).repository, 'zevnull00/tlgBot');
+  assert.equal(routeIntent('Изучи этот проект', { repository: 'zevnull00/tlgBot' }).mode, 'repo_read');
 });
 
 test('routes edit commands to a confirmation-required mode', () => {
