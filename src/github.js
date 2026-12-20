@@ -185,13 +185,9 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
   try { payload = responseData.raw ? JSON.parse(responseData.raw) : null; } catch {}
   const nextLink = responseHeaders.get('link') || '';
   const nextMatch = nextLink.match(/<([^>]+)>;\s*rel="next"/);
-  const compact = (value, arrayLimit = 100) => {
-    if (Array.isArray(value)) {
-      const shown = value.slice(0, arrayLimit).map(item => compact(item));
-      if (value.length <= arrayLimit) return shown;
-      return { total: value.length, shown: shown.length, next_page: 2, items: shown };
-    }
+  const compact = value => {
     if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value;
     const output = {};
     for (const [key, item] of Object.entries(value)) {
       if (item == null || item === '' || key === 'node_id' || key === '_links') continue;
@@ -204,16 +200,24 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
         const limit = /^(items|repositories|tree|files|commits|issues|pulls)$/.test(key) ? 100 : 50;
         const kept = item.slice(0, limit).map(entry => compact(entry));
         output[key] = kept;
-        if (item.length > limit) {
-          output[key + '_pagination'] = { total: item.length, shown: kept.length, next_page: 2 };
-        }
+        if (item.length > limit) output[key + '_pagination'] = {
+          total: item.length, shown: kept.length, next_page: 2
+        };
       } else {
         output[key] = compact(item);
       }
     }
     return output;
   };
-  const compactData = compact(payload);
+  if (Array.isArray(payload)) {
+    const limit = 100;
+    const kept = payload.slice(0, limit).map(entry => compact(entry));
+    payload = payload.length > limit
+      ? { total: payload.length, shown: kept.length, next_page: 2, items: kept }
+      : kept;
+  } else {
+    payload = compact(payload);
+  }
   const result = {
     status: responseData.status,
     data: compactData,
