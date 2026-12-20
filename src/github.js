@@ -434,7 +434,7 @@ async function resolveGithubCommitSha(token, repository, ref, fileCache = new Ma
   const cacheKey = 'github-ref:' + repository + ':' + value;
   const cached = fileCache.get(cacheKey);
   if (cached) return cached;
-  const refData = parseGithubToolOutput(await executeGithubRequest(token, {
+  const refData = parseGithubToolOutput(await executeGithubRequestObject(token, {
     method: 'GET',
     path: '/repos/' + repository + '/git/ref/heads/' + encodeGithubPath(value)
   }, fileCache));
@@ -469,12 +469,12 @@ export async function executeGithubIndexRepository(token, args, fileCache = new 
     }
   }
 
-  const commit = parseGithubToolOutput(await executeGithubRequest(token, {
+  const commit = parseGithubToolOutput(await executeGithubRequestObject(token, {
     method: 'GET', path: '/repos/' + repository + '/git/commits/' + encodeURIComponent(commitSha)
   }, fileCache));
   const treeSha = commit?.tree?.sha;
   if (!treeSha) throw new Error('GitHub не вернул tree SHA для commit ' + commitSha + '.');
-  const tree = parseGithubToolOutput(await executeGithubRequest(token, {
+  const tree = parseGithubToolOutput(await executeGithubRequestObject(token, {
     method: 'GET',
     path: '/repos/' + repository + '/git/trees/' + encodeURIComponent(treeSha) + '?recursive=1',
   }, fileCache));
@@ -589,7 +589,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
     const query = 'query { repository(owner: ' + JSON.stringify(owner) +
       ', name: ' + JSON.stringify(repoName) + ') { ' + fields + ' } }';
     try {
-      const output = await executeGithubRequest(token, {
+      const output = await executeGithubRequestObject(token, {
         method: 'POST', path: '/graphql', body: { query }
       }, fileCache);
       const graph = parseGithubToolOutput(output);
@@ -720,23 +720,23 @@ export async function executeGithubCommitFiles(token, args) {
   let parentSha = String(args?.base_sha || '').trim();
   if (parentSha && !/^[0-9a-f]{40}$/i.test(parentSha)) throw new Error('base_sha должен быть полным 40-символьным commit SHA.');
   if (!parentSha) {
-    const ref = parseGithubToolOutput(await executeGithubRequest(token, {
+    const ref = parseGithubToolOutput(await executeGithubRequestObject(token, {
       method: 'GET', path: '/repos/' + repository + '/git/ref/heads/' + encodeGithubPath(baseBranch)
     }));
     parentSha = ref?.object?.sha;
   }
   if (!parentSha) throw new Error('GitHub не вернул SHA базовой ветки.');
-  const parent = parseGithubToolOutput(await executeGithubRequest(token, {
+  const parent = parseGithubToolOutput(await executeGithubRequestObject(token, {
     method: 'GET', path: '/repos/' + repository + '/git/commits/' + encodeURIComponent(parentSha)
   }));
   const baseTreeSha = parent?.tree?.sha;
   if (!baseTreeSha) throw new Error('GitHub не вернул SHA дерева базового коммита.');
-  const tree = parseGithubToolOutput(await executeGithubRequest(token, {
+  const tree = parseGithubToolOutput(await executeGithubRequestObject(token, {
     method: 'POST', path: '/repos/' + repository + '/git/trees',
     body: { base_tree: baseTreeSha, tree: treeEntries }
   }));
   if (!tree?.sha) throw new Error('GitHub не создал Git tree.');
-  const commit = parseGithubToolOutput(await executeGithubRequest(token, {
+  const commit = parseGithubToolOutput(await executeGithubRequestObject(token, {
     method: 'POST', path: '/repos/' + repository + '/git/commits',
     body: { message, tree: tree.sha, parents: [parentSha] }
   }));
@@ -747,7 +747,7 @@ export async function executeGithubCommitFiles(token, args) {
   });
   let pullRequest = null;
   if (args?.pull_request && typeof args.pull_request === 'object') {
-    pullRequest = parseGithubToolOutput(await executeGithubRequest(token, {
+    pullRequest = parseGithubToolOutput(await executeGithubRequestObject(token, {
       method: 'POST', path: '/repos/' + repository + '/pulls',
       body: {
         title: String(args.pull_request.title || message).slice(0, 240),
