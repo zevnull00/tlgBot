@@ -456,6 +456,53 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
           context_budget_tokens: config.repoContextTokens
         }));
         answer = await completeOnce(env, modelId, repoMessages, reportProgress, 'repo_read');
+        const needMatch = answer.answer.match(/(?:^|\\n)NEED:\\s*([^:\\n]+):(\\d+)-(\\d+)/gi);
+        const needs = [];
+        for (const raw of needMatch || []) {
+          const match = raw.match(/NEED:\\s*([^:\\n]+):(\\d+)-(\\d+)/i);
+          if (!match) continue;
+          const path = match[1].trim();
+          const startLine = Math.max(1, Number(match[2]) || 1);
+          const endLine = Math.min(startLine + 179, Math.max(startLine, Number(match[3]) || startLine));
+          if (selected.some(file => file.path === path) && !needs.some(item => item.path === path)) {
+            needs.push({ path, startLine, endLine });
+          }
+          if (needs.length >= 5) break;
+        }
+        if (needs.length) {
+          await reportProgress('🐙 GitHub: дочитываю ' + needs.length + ' дополнительных фрагментов...');
+          const extra = await executeGithubReadFiles(env.GITHUB_TOKEN, {
+            repository: route.repository, ref: index.commit_sha,
+            paths: needs.map(item => item.path),
+            start_line: Math.min(...needs.map(item => item.startLine)),
+            end_line: Math.max(...needs.map(item => item.endLine))
+          }, fileCache, env.DB);
+          const extraPayload = JSON.parse(extra);
+          const additions = (extraPayload.files || []).map(file => {
+            const need = needs.find(item => item.path === file.path);
+            return {
+              path: file.path + ' [строки ' + file.start_line + '–' + file.end_line + ' из ' + file.total_lines + ']',
+              content: file.content
+            };
+          });
+          const expanded = packRepositoryFiles([
+            ...packed.files.map(file => ({ path: file.path, content: file.content })),
+            ...additions
+          ], {
+            maxTokens: config.repoContextTokens,
+            question: content, repository: route.repository, commitSha: index.commit_sha
+          });
+          const secondMessages = [
+            ...repoMessages.slice(0, 1),
+            { role: 'user', content: expanded.context + '\\n\\nДополни предыдущий анализ. Ответь обязательно; если данных всё ещё не хватает, перечисли ограничения обычным текстом без новых NEED.' }
+          ];
+          answer = await completeOnce(env, modelId, secondMessages, reportProgress, 'repo_read');
+          console.log(JSON.stringify({
+            mode: 'repo_read', stage: 'need', files_requested: needs.length,
+            input_tokens_estimated: estimateMessagesTokens(secondMessages),
+            context_budget_tokens: config.repoContextTokens
+          }));
+        }
         answer.model = modelId;
       } else {
         answer = {
