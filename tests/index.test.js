@@ -72,19 +72,21 @@ test('queue consumer skips updates already completed', async () => {
           bind() {
             return {
               first: async () => ({ status: 'completed' }),
-              run: async () => { writes += 1; return { meta: { changes: 1 } }; },
+              run: async () => {
+                writes += 1;
+                return { meta: { changes: 0 } };
+              }
             };
-          },
+          }
         };
-      },
-    },
+      }
+    }
   };
   const msg = fakeMessage({ update_id: 789 });
   await worker.queue({ messages: [msg] }, env);
-
   assert.equal(msg.state.acked, true);
   assert.equal(msg.state.retried, false);
-  assert.equal(writes, 0);
+  assert.equal(writes, 1);
 });
 
 test('queue consumer retries an update when processing fails', async () => {
