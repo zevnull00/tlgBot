@@ -471,12 +471,15 @@ async function processQueuedUpdate(env, update) {
   const updateId = Number(update?.update_id);
   if (!Number.isSafeInteger(updateId)) throw new Error('В очереди получено обновление без корректного update_id.');
 
-  const existing = await env.DB.prepare('SELECT status FROM processed_updates WHERE update_id = ?')
-    .bind(updateId).first();
-  if (existing?.status === 'completed') return 'duplicate';
-
-  await env.DB.prepare("INSERT INTO processed_updates (update_id, status) VALUES (?, 'processing') ON CONFLICT(update_id) DO UPDATE SET status = 'processing'")
-    .bind(updateId).run();
+  const claim = await env.DB.prepare(
+    "INSERT INTO processed_updates (update_id, status) VALUES (?, 'processing') ON CONFLICT(update_id) DO NOTHING"
+  ).bind(updateId).run();
+  if (Number(claim?.meta?.changes || 0) === 0) {
+    const existing = await env.DB.prepare('SELECT status FROM processed_updates WHERE update_id = ?')
+      .bind(updateId).first();
+    if (existing?.status === 'completed' || existing?.status === 'processing') return 'duplicate';
+    throw new Error('Не удалось атомарно захватить Telegram update_id.');
+  }
 
   try {
     if (update.callback_query) await handleCallback(env, update.callback_query);
