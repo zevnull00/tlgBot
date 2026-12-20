@@ -433,9 +433,19 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
     await env.DB.prepare('UPDATE conversations SET title = CASE WHEN title = ? THEN ? ELSE title END, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
       .bind('Новый диалог', title, conversation.id).run();
 
+    if (answer.usage.estimated) {
+      console.warn(JSON.stringify({ mode: route.mode, stage: 'billing', estimated: true, prompt_tokens: answer.usage.promptTokens, completion_tokens: answer.usage.completionTokens }));
+    }
     const finalText = answer.answer + '\n\n— ' + (answer.model || conversation.model_id || user.selected_model || 'REG.RU AI') +
       '\nТокены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens +
+      (answer.usage.estimated ? ' (оценка)' : '') +
       '\nПримерная стоимость: ' + (estimatedCost === null ? 'тариф модели не найден' : formatRub(estimatedCost));
+    if (statusMessage && finalText.length < 3800) {
+      await editText(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id, finalText);
+    } else {
+      await sendText(env.TELEGRAM_BOT_TOKEN, chat, finalText);
+      if (statusMessage) await deleteMessage(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id).catch(() => {});
+    }
     answerSent = true;
   } catch (error) {
     if (answerSent) return;
