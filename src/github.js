@@ -208,8 +208,7 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
     ...(nextMatch ? { next_page: new URL(nextMatch[1]).pathname + new URL(nextMatch[1]).search } : {})
   };
   return JSON.stringify(result);
-
-
+}
 
 export function isRepositoryListRequest(text) {
   const value = String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
