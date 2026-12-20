@@ -370,8 +370,16 @@ async function handleCallback(env, cb) {
   if (data === 'restart') return confirmRestart(env, chat, user);
   if (data === 'restart:cancel') return sendMenu(env, chat, user);
   if (data === 'restart:confirm') {
-    await createChat(env, user);
-    return presentUi(env, chat, user, '🔄 Диалог перезапущен. Начинаем с чистого контекста. Пиши сообщение.', { reply_markup: MENU });
+    const previous = await activeChat(env, user);
+    await createChat(env, user, {
+      type: previous.workspace_type === 'github' ? 'github' : 'chat',
+      repository: previous.github_repository || '',
+      ref: previous.github_ref || 'main'
+    });
+    const workspaceLabel = previous.workspace_type === 'github'
+      ? '\n🐙 ' + previous.github_repository + ' · ' + (previous.github_ref || 'main')
+      : '';
+    return presentUi(env, chat, user, '🔄 Диалог перезапущен. Начинаем с чистого контекста.' + workspaceLabel + '\nПиши сообщение.', { reply_markup: MENU });
   }
   if (data === 'filehelp') return presentUi(env, chat, user, 'Прикрепи документ. Поддерживаются PDF с текстовым слоем, DOCX, TXT, Markdown, CSV, JSON и исходный код. Лимит: 10 МБ; PDF — до 80 страниц; извлечённый текст — до 30 000 символов.', { reply_markup: MENU });
   if (data.startsWith('models:')) return showModels(env, chat, user, Number(data.split(':')[1]));
@@ -467,10 +475,6 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
         .bind(route.repository, route.ref || conversation.github_ref || 'main', conversation.id).run();
       conversation.github_repository = route.repository;
       conversation.github_ref = route.ref || conversation.github_ref || 'main';
-    }
-    if (conversation.workspace_type === 'github' && !['repo_read', 'repo_edit', 'repo_list'].includes(route.mode)) {
-      // GitHub workspaces stay scoped to their selected repository; generic chat
-      // messages are still allowed but do not change the workspace binding.
     }
     if (conversation.workspace_type === 'github' && ['repo_read', 'repo_edit'].includes(route.mode) && !route.repository) {
       await setStatus('🐙 Укажи репозиторий в формате owner/name или пришли ссылку GitHub.');
