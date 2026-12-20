@@ -199,19 +199,28 @@ test('reads GitHub source files as decoded text with line ranges', async () => {
   }
 });
 
-test('large GitHub API responses remain valid JSON when shortened', async () => {
+test('compacts GitHub REST objects and returns valid JSON without model-controlled limits', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({
-    items: Array.from({ length: 2000 }, (_, i) => ({ name: 'repository-' + i, description: 'x'.repeat(30) }))
+    id: 1, node_id: 'NODE', _links: { self: { href: 'secret' } },
+    html_url: 'https://github.com/o/r', clone_url: 'https://github.com/o/r.git',
+    owner: { login: 'owner', id: 9, avatar_url: 'https://avatar' },
+    user: { login: 'contributor' }, empty: null,
+    items: Array.from({ length: 2000 }, (_, i) => ({ name: 'repository-' + i, description: null, html_url: 'https://github.com/o/' + i }))
   }), { status: 200 });
   try {
-    const output = JSON.parse(await executeGithubRequest('token', { method: 'GET', path: '/search/repositories?q=test' }));
-    assert.equal(output.truncated, true);
-    assert.ok(output.data_excerpt.length > 1000);
-    assert.match(output.hint, /безопасно сокращён/);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+    const output = JSON.parse(await executeGithubRequest('token', {
+      method: 'GET', path: '/search/repositories?q=test', response_limit: 1000000
+    }));
+    assert.equal(output.data.node_id, undefined);
+    assert.equal(output.data._links, undefined);
+    assert.equal(output.data.clone_url, undefined);
+    assert.equal(output.data.owner, 'owner');
+    assert.equal(output.data.user, 'contributor');
+    assert.equal(output.data.empty, undefined);
+    assert.equal(output.data.items.length, 2000);
+    assert.equal(output.data.items[0].html_url, 'https://github.com/o/0');
+  } finally { globalThis.fetch = originalFetch; }
 });
 
 
