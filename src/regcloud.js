@@ -89,8 +89,8 @@ function estimatedTokens(messages) {
 
 function normalizeUsage(data, messages, answer) {
   const usage = data?.usage;
-  const hasPrompt = Number.isFinite(Number(usage?.prompt_tokens));
-  const hasCompletion = Number.isFinite(Number(usage?.completion_tokens));
+  const hasPrompt = usage?.prompt_tokens != null && Number.isFinite(Number(usage.prompt_tokens));
+  const hasCompletion = usage?.completion_tokens != null && Number.isFinite(Number(usage.completion_tokens));
   if (hasPrompt && hasCompletion) {
     return {
       promptTokens: Number(usage.prompt_tokens),
@@ -110,7 +110,7 @@ let jsonFormatRejected = false;
 
 export async function createCompletion(apiKey, {
   model, messages, maxTokens = 4000, temperature = 0.6, timeoutMs = 60000,
-  retryEmpty = true, json = false
+  retryEmpty = true, json = false, reasoningEffort = ''
 }) {
   if (!Array.isArray(messages)) throw new TypeError('messages должен быть массивом.');
   if (messages.some(message => message?.role === 'tool' || message?.tool_calls || message?.function_call)) {
@@ -122,7 +122,7 @@ export async function createCompletion(apiKey, {
     temperature, stream: false
   };
   if (json && !jsonFormatRejected) payload.response_format = { type: 'json_object' };
-  const effort = String(globalThis.__REGCLOUD_REASONING_EFFORT__ || '').trim();
+  const effort = String(reasoningEffort || '').trim();
   if (effort && !reasoningEffortRejected) payload.reasoning_effort = effort;
   let data;
   try {
@@ -133,10 +133,14 @@ export async function createCompletion(apiKey, {
       ((payload.reasoning_effort && /reasoning_effort|reasoning effort|unknown parameter|unrecognized/i.test(detail)) ||
        (payload.response_format && /response_format|json_object|unknown parameter|unrecognized/i.test(detail)));
     if (!retryWithoutOptional) throw error;
-    if (/reasoning_effort|reasoning effort/i.test(detail)) reasoningEffortRejected = true;
-    if (/response_format|json_object/i.test(detail)) jsonFormatRejected = true;
-    delete payload.reasoning_effort;
-    delete payload.response_format;
+    if (/reasoning_effort|reasoning effort/i.test(detail)) {
+      reasoningEffortRejected = true;
+      delete payload.reasoning_effort;
+    }
+    if (/response_format|json_object/i.test(detail)) {
+      jsonFormatRejected = true;
+      delete payload.response_format;
+    }
     data = await apiRequest(apiKey, '/chat/completions', { method: 'POST', body: JSON.stringify(payload) }, Math.max(1000, timeoutMs - (Date.now() - startedAt)));
   }
 
