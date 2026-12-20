@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCompletion, getModels, cleanModelText } from '../src/regcloud.js';
+import { createCompletion, getModels, cleanModelText } from '../src/llm.js';
 
 test('REG.RU completion requests have a bounded timeout signal', async () => {
   const originalFetch = globalThis.fetch;
