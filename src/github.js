@@ -741,7 +741,7 @@ export async function executeGithubCommitFiles(token, args) {
     body: { message, tree: tree.sha, parents: [parentSha] }
   }));
   if (!commit?.sha) throw new Error('GitHub не создал commit.');
-  await executeGithubRequest(token, {
+  await executeGithubRequestObject(token, {
     method: 'POST', path: '/repos/' + repository + '/git/refs',
     body: { ref: 'refs/heads/' + branchName, sha: commit.sha }
   });
@@ -785,9 +785,9 @@ export async function executeGithubToolCalls(token, calls, {
         const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs;
         const toolName = fn.name || call.name || call.tool || 'github_api';
         if (toolName === 'github_index_repository') output = await executeGithubIndexRepository(token, args, fileCache, db);
-        else if (toolName === 'github_read_files') output = JSON.stringify(await executeGithubReadFiles(token, args, fileCache, db));
-        else if (toolName === 'github_commit_files') output = JSON.stringify(await executeGithubCommitFiles(token, args));
-        else output = await executeGithubRequest(token, args, fileCache);
+        else if (toolName === 'github_read_files') output = await executeGithubReadFiles(token, args, fileCache, db);
+        else if (toolName === 'github_commit_files') output = await executeGithubCommitFiles(token, args);
+        else output = await executeGithubRequestObject(token, args, fileCache);
       } catch (error) {
         output = JSON.stringify({ error: String(error?.message || error).slice(0, 1200) });
       }
@@ -795,7 +795,7 @@ export async function executeGithubToolCalls(token, calls, {
         role: 'tool',
         tool_call_id: String(call.id || ('github-' + (index + 1))),
         name: String(fn.name || call.name || call.tool || 'github_api'),
-        content: String(output)
+        content: typeof output === 'string' ? output : JSON.stringify(output)
       };
     }
   });
