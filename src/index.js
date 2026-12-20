@@ -475,7 +475,8 @@ async function handleMessage(env, msg) {
     await env.DB.prepare("UPDATE users SET system_prompt = '' WHERE telegram_user_id = ?").bind(user.telegram_user_id).run();
     return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Системная инструкция сброшена.');
   }
-  return replyToUser(env, user, chat, msg);
+  const conversation = await activeChat(env, user);
+  return replyToUser(env, user, chat, msg, conversation.id);
 }
 async function processQueuedUpdate(env, update) {
   const updateId = Number(update?.update_id);
