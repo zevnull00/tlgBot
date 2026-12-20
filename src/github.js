@@ -66,7 +66,7 @@ export function sanitizeAssistantText(content) {
 
 const GITHUB_USER_AGENT = 'REG.AI-Telegram-Bot/1.0';
 
-export async function executeGithubRequest(token, input, fileCache = new Map()) {
+async function executeGithubRequestObject(token, input, fileCache = new Map()) {
   const normalizedToken = String(token || '').trim();
   if (!normalizedToken) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
   const method = String(input?.method || 'GET').toUpperCase();
@@ -166,7 +166,7 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
       included += 1;
     }
     const actualEnd = included ? startLine + included - 1 : startLine - 1;
-    return JSON.stringify({
+    return {
       status: responseData.status,
       data: {
         path: url.pathname,
@@ -178,7 +178,7 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
         has_more: actualEnd < allLines.length,
         next_start_line: actualEnd < allLines.length ? actualEnd + 1 : null
       }
-    });
+    };
   }
 
   let payload = responseData.raw;
@@ -223,7 +223,11 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
     ...(responseHeaders.get('x-oauth-scopes') ? { token_scopes: responseHeaders.get('x-oauth-scopes') } : {}),
     ...(nextMatch ? { next_page: new URL(nextMatch[1]).pathname + new URL(nextMatch[1]).search } : {})
   };
-  return JSON.stringify(result);
+  return result;
+}
+
+export async function executeGithubRequest(token, input, fileCache = new Map()) {
+  return JSON.stringify(await executeGithubRequestObject(token, input, fileCache));
 }
 
 export function isRepositoryListRequest(text) {
