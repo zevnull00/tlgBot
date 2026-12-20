@@ -653,9 +653,17 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
         [{ text: 'Отмена', callback_data: 'githubplan:cancel:' + answer.pendingPlanId }]
       ] };
       if (statusMessage && finalText.length < 3800) {
-        await editText(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id, finalText, { reply_markup: versionedReplyMarkup(markup, Number(user.ui_revision || 0) + 1) });
+        const revision = Number(user.ui_revision || 0) + 1;
+        await env.DB.prepare('UPDATE users SET ui_revision = ?, ui_message_id = ?, ui_chat_id = ? WHERE telegram_user_id = ?')
+          .bind(revision, statusMessage.message_id, String(chat), user.telegram_user_id).run();
+        user.ui_revision = revision;
+        user.ui_message_id = statusMessage.message_id;
+        user.ui_chat_id = String(chat);
+        await editText(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id, finalText, {
+          reply_markup: versionedReplyMarkup(markup, revision)
+        });
       } else {
-        await sendText(env.TELEGRAM_BOT_TOKEN, chat, finalText, { reply_markup: markup });
+        await presentUi(env, chat, user, finalText, { reply_markup: markup });
       }
     } else if (statusMessage && finalText.length < 3800) {
       await editText(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id, finalText);
