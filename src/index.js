@@ -378,11 +378,13 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
           repository: route.repository, ref: route.ref
         }, fileCache, env.DB));
         const files = (index.files || []).filter(file => {
-          const path = String(file.path || '');
-          return !/(^|\\/)(?:node_modules|dist|build|vendor|\\.git)(?:\\/|$)/i.test(path)
-            && !/(?:^|\\/)(?:package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock|bun\\.lockb?|Cargo\\.lock|poetry\\.lock|composer\\.lock)$/i.test(path)
-            && !/\\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|woff2?|ttf|otf|eot|mp[34]|map)$/i.test(path)
-            && !/\\.min\\.js$/i.test(path);
+          const path = String(file.path || '').replaceAll('\\', '/');
+          const parts = path.toLowerCase().split('/');
+          const base = parts.at(-1) || '';
+          if (parts.some(part => ['node_modules', 'dist', 'build', 'vendor', '.git'].includes(part))) return false;
+          if (/^(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|cargo\.lock|poetry\.lock|composer\.lock)$/i.test(base)) return false;
+          if (/\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|woff2?|ttf|otf|eot|mp[34]|map)$/i.test(base)) return false;
+          return !base.endsWith('.min.js');
         });
         const keywords = content.toLowerCase().split(/[^a-zа-я0-9_./-]+/i).filter(word => word.length >= 3);
         const scored = files.map(file => {
