@@ -185,8 +185,12 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
   try { payload = responseData.raw ? JSON.parse(responseData.raw) : null; } catch {}
   const nextLink = responseHeaders.get('link') || '';
   const nextMatch = nextLink.match(/<([^>]+)>;\s*rel="next"/);
-  const compact = value => {
-    if (Array.isArray(value)) return value.map(compact);
+  const compact = (value, arrayLimit = 100) => {
+    if (Array.isArray(value)) {
+      const shown = value.slice(0, arrayLimit).map(item => compact(item));
+      if (value.length <= arrayLimit) return shown;
+      return { total: value.length, shown: shown.length, next_page: 2, items: shown };
+    }
     if (!value || typeof value !== 'object') return value;
     const output = {};
     for (const [key, item] of Object.entries(value)) {
@@ -196,7 +200,16 @@ export async function executeGithubRequest(token, input, fileCache = new Map()) 
         if (item && typeof item === 'object' && item.login) output[key] = item.login;
         continue;
       }
-      output[key] = compact(item);
+      if (Array.isArray(item)) {
+        const limit = /^(items|repositories|tree|files|commits|issues|pulls)$/.test(key) ? 100 : 50;
+        const kept = item.slice(0, limit).map(entry => compact(entry));
+        output[key] = kept;
+        if (item.length > limit) {
+          output[key + '_pagination'] = { total: item.length, shown: kept.length, next_page: 2 };
+        }
+      } else {
+        output[key] = compact(item);
+      }
     }
     return output;
   };
