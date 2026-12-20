@@ -29,10 +29,13 @@ async function getUser(env, id) {
   return env.DB.prepare('INSERT INTO users (telegram_user_id) VALUES (?) ON CONFLICT(telegram_user_id) DO UPDATE SET telegram_user_id = excluded.telegram_user_id RETURNING *')
     .bind(userId(id)).first();
 }
-async function createChat(env, user) {
+async function createChat(env, user, workspace = {}) {
   const id = crypto.randomUUID();
-  await env.DB.prepare('INSERT INTO conversations (id, telegram_user_id, title, model_id) VALUES (?, ?, ?, ?)')
-    .bind(id, user.telegram_user_id, 'Новый диалог', user.selected_model || null).run();
+  const workspaceType = workspace.type === 'github' ? 'github' : 'chat';
+  const repository = workspaceType === 'github' ? String(workspace.repository || '') : '';
+  const ref = workspaceType === 'github' ? String(workspace.ref || 'main') : 'main';
+  await env.DB.prepare('INSERT INTO conversations (id, telegram_user_id, title, model_id, workspace_type, github_repository, github_ref) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(id, user.telegram_user_id, 'Новый диалог', user.selected_model || null, workspaceType, repository || null, ref).run();
   await env.DB.prepare('UPDATE users SET active_conversation_id = ? WHERE telegram_user_id = ?')
     .bind(id, user.telegram_user_id).run();
   user.active_conversation_id = id;
@@ -97,10 +100,10 @@ async function showUsage(env, chat, user) {
 }
 async function showHistory(env, chat, user, page = 0) {
   const size = 7, currentPage = Math.max(0, Number(page) || 0), offset = currentPage * size;
-  const result = await env.DB.prepare('SELECT id, title FROM conversations WHERE telegram_user_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?').bind(user.telegram_user_id, size + 1, offset).all();
+  const result = await env.DB.prepare('SELECT id, title, workspace_type, github_repository, github_ref FROM conversations WHERE telegram_user_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?').bind(user.telegram_user_id, size + 1, offset).all();
   const conversations = (result.results || []).slice(0, size);
   const rows = conversations.map(c => [
-    { text: (c.id === user.active_conversation_id ? '🟢 ' : '💬 ') + String(c.title || 'Диалог').slice(0, 38), callback_data: 'open:' + c.id },
+    { text: (c.id === user.active_conversation_id ? '🟢 ' : '💬 ') + (c.workspace_type === 'github' ? '🐙 ' : '') + String(c.title || 'Диалог').slice(0, 34), callback_data: 'open:' + c.id },
     { text: '🗑', callback_data: 'delete:' + c.id }
   ]);
   const nav = [];
@@ -109,6 +112,51 @@ async function showHistory(env, chat, user, page = 0) {
   if (nav.length) rows.push(nav);
   rows.push([{ text: '🆕 Новый диалог', callback_data: 'new' }, { text: '↩️ Меню', callback_data: 'menu' }]);
   return presentUi(env, chat, user, conversations.length ? '🗂 Твои диалоги\nНажми на название, чтобы открыть. 🗑 — удалить.' : '🗂 Сохранённых диалогов пока нет.', { reply_markup: { inline_keyboard: rows } });
+}
+async function showNewConversation(env, chat, user) {
+  return presentUi(env, chat, user, '🆕 Новый диалог\n\nВыбери рабочее пространство. Репозиторий будет закреплён за диалогом и автоматически использоваться в запросах.',
+    { reply_markup: { inline_keyboard: [
+      [{ text: '🐙 Существующий репозиторий', callback_data: 'new:github' }],
+      [{ text: '➕ Создать репозиторий', callback_data: 'new:create' }],
+      [{ text: '💬 Обычный диалог', callback_data: 'new:chat' }],
+      [{ text: '↩️ Меню', callback_data: 'menu' }]
+    ] } });
+}
+async function showRepositoryPicker(env, chat, user, page = 0) {
+  const result = await listAuthenticatedUserRepositories(env.GITHUB_TOKEN, { maxPages: 10 });
+  const repositories = result.repositories || [];
+  const size = 6, pages = Math.max(1, Math.ceil(repositories.length / size));
+  const current = Math.max(0, Math.min(Number(page) || 0, pages - 1));
+  const rows = repositories.slice(current * size, (current + 1) * size).map((repository, index) => [{
+    text: (repository.name + (repository.description ? ' · ' + repository.description : '')).slice(0, 60),
+    callback_data: 'repo:pick:' + (current * size + index)
+  }]);
+  const nav = [];
+  if (current > 0) nav.push({ text: '⬅️', callback_data: 'repo:page:' + (current - 1) });
+  if (current < pages - 1) nav.push({ text: '➡️', callback_data: 'repo:page:' + (current + 1) });
+  if (nav.length) rows.push(nav);
+  rows.push([{ text: '➕ Создать новый', callback_data: 'new:create' }]);
+  rows.push([{ text: '↩️ Назад', callback_data: 'new' }]);
+  return presentUi(env, chat, user, '🐙 Выбери репозиторий · ' + repositories.length + ' доступно\nСтраница ' + (current + 1) + '/' + pages,
+    { reply_markup: { inline_keyboard: rows } });
+}
+async function askNewRepositoryDetails(env, chat, user) {
+  await env.DB.prepare("UPDATE users SET pending_action = 'github_repo_draft' WHERE telegram_user_id = ?").bind(user.telegram_user_id).run();
+  user.pending_action = 'github_repo_draft';
+  return presentUi(env, chat, user,
+    '➕ Создание GitHub-репозитория\n\nОтправь одной строкой:\nназвание | описание (необязательно)\n\nНапример: sensor-dashboard | Панель мониторинга датчиков\n\nРепозиторий будет приватным, с README и основной веткой main. Перед созданием я покажу подтверждение. Отмена: /cancel',
+    { reply_markup: { inline_keyboard: [[{ text: '❌ Отмена', callback_data: 'new' }]] } });
+}
+async function confirmNewRepository(env, chat, user, draft) {
+  const payload = JSON.parse(draft);
+  const safeName = String(payload.name || '').trim();
+  const safeDescription = String(payload.description || '').trim();
+  return presentUi(env, chat, user,
+    'Проверь параметры нового репозитория:\n\nНазвание: ' + safeName + '\nОписание: ' + (safeDescription || 'не указано') + '\nВидимость: приватный\nREADME: да\nВетка: main',
+    { reply_markup: { inline_keyboard: [
+      [{ text: '✅ Создать репозиторий', callback_data: 'repo:create:confirm' }],
+      [{ text: '❌ Отмена', callback_data: 'new' }]
+    ] } });
 }
 async function confirmDeleteConversation(env, chat, user, conversationId) {
   const conversation = await env.DB.prepare('SELECT id, title FROM conversations WHERE id = ? AND telegram_user_id = ?').bind(conversationId, user.telegram_user_id).first();
@@ -284,14 +332,54 @@ async function handleCallback(env, cb) {
   }
   if (data === 'usage') return showUsage(env, chat, user);
   if (data === 'new') {
-    await createChat(env, user);
-    return presentUi(env, chat, user, '🆕 Создал новый диалог. Пиши сообщение.', { reply_markup: MENU });
+    if (user.pending_action && user.pending_action !== 'system_prompt') {
+      await env.DB.prepare("UPDATE users SET pending_action = '' WHERE telegram_user_id = ?").bind(user.telegram_user_id).run();
+      user.pending_action = '';
+    }
+    return showNewConversation(env, chat, user);
+  }
+  if (data === 'new:chat') {
+    await createChat(env, user, { type: 'chat' });
+    return presentUi(env, chat, user, '💬 Обычный диалог создан. Пиши сообщение.', { reply_markup: MENU });
+  }
+  if (data === 'new:github') return showRepositoryPicker(env, chat, user, 0);
+  if (data === 'new:create') return askNewRepositoryDetails(env, chat, user);
+  if (data.startsWith('repo:page:')) return showRepositoryPicker(env, chat, user, Number(data.slice('repo:page:'.length)));
+  if (data.startsWith('repo:pick:')) {
+    const repositoryIndex = Number(data.slice('repo:pick:'.length));
+    const available = (await listAuthenticatedUserRepositories(env.GITHUB_TOKEN, { maxPages: 10 })).repositories || [];
+    const selected = Number.isInteger(repositoryIndex) && repositoryIndex >= 0 ? available[repositoryIndex] : null;
+    if (!selected) return presentUi(env, chat, user, 'Репозиторий не найден среди доступных. Обнови список.', { reply_markup: { inline_keyboard: [[{ text: 'Обновить список', callback_data: 'new:github' }]] } });
+    await createChat(env, user, { type: 'github', repository: selected.name, ref: selected.defaultBranch || 'main' });
+    return presentUi(env, chat, user, '🐙 Рабочий диалог создан.\n\nРепозиторий: ' + selected.name + '\nВетка: ' + (selected.defaultBranch || 'main') + '\n\nТеперь запросы будут выполняться в этом репозитории. Пиши, что нужно сделать.', { reply_markup: MENU });
+  }
+  if (data === 'repo:create:confirm') {
+    let draft;
+    try { draft = JSON.parse(user.pending_action || '{}'); } catch { draft = {}; }
+    if (!draft.name) return presentUi(env, chat, user, 'Черновик создания не найден. Начни заново.', { reply_markup: MENU });
+    try {
+      const created = await createGithubRepository(env.GITHUB_TOKEN, { name: draft.name, description: draft.description, isPrivate: true });
+      await env.DB.prepare("UPDATE users SET pending_action = '' WHERE telegram_user_id = ?").bind(user.telegram_user_id).run();
+      user.pending_action = '';
+      await createChat(env, user, { type: 'github', repository: created.name, ref: created.defaultBranch || 'main' });
+      return presentUi(env, chat, user, '✅ Репозиторий создан и привязан к новому диалогу.\n\n' + created.name + '\nВетка: ' + (created.defaultBranch || 'main') + '\n' + created.url + '\n\nМожно начинать работу.', { reply_markup: { inline_keyboard: [[{ text: 'Открыть GitHub', url: created.url }], [{ text: '↩️ Меню', callback_data: 'menu' }]] } });
+    } catch (error) {
+      return presentUi(env, chat, user, '❌ Не удалось создать репозиторий.\n' + String(error?.message || error).slice(0, 1200), { reply_markup: MENU });
+    }
   }
   if (data === 'restart') return confirmRestart(env, chat, user);
   if (data === 'restart:cancel') return sendMenu(env, chat, user);
   if (data === 'restart:confirm') {
-    await createChat(env, user);
-    return presentUi(env, chat, user, '🔄 Диалог перезапущен. Начинаем с чистого контекста. Пиши сообщение.', { reply_markup: MENU });
+    const previous = await activeChat(env, user);
+    await createChat(env, user, {
+      type: previous.workspace_type === 'github' ? 'github' : 'chat',
+      repository: previous.github_repository || '',
+      ref: previous.github_ref || 'main'
+    });
+    const workspaceLabel = previous.workspace_type === 'github'
+      ? '\n🐙 ' + previous.github_repository + ' · ' + (previous.github_ref || 'main')
+      : '';
+    return presentUi(env, chat, user, '🔄 Диалог перезапущен. Начинаем с чистого контекста.' + workspaceLabel + '\nПиши сообщение.', { reply_markup: MENU });
   }
   if (data === 'filehelp') return presentUi(env, chat, user, 'Прикрепи документ. Поддерживаются PDF с текстовым слоем, DOCX, TXT, Markdown, CSV, JSON и исходный код. Лимит: 10 МБ; PDF — до 80 страниц; извлечённый текст — до 30 000 символов.', { reply_markup: MENU });
   if (data.startsWith('models:')) return showModels(env, chat, user, Number(data.split(':')[1]));
@@ -314,7 +402,10 @@ async function handleCallback(env, cb) {
     if (!conversation) return presentUi(env, chat, user, 'Диалог не найден.', { reply_markup: MENU });
     await env.DB.prepare('UPDATE users SET active_conversation_id = ? WHERE telegram_user_id = ?').bind(conversationId, user.telegram_user_id).run();
     user.active_conversation_id = conversationId;
-    return presentUi(env, chat, user, 'Продолжаем «' + conversation.title + '». Модель: ' + (conversation.model_id || user.selected_model || 'не выбрана') + '.', { reply_markup: MENU });
+    const workspace = conversation.workspace_type === 'github'
+      ? '\n🐙 ' + conversation.github_repository + ' · ' + (conversation.github_ref || 'main')
+      : '\n💬 Обычный диалог';
+    return presentUi(env, chat, user, 'Продолжаем «' + conversation.title + '». Модель: ' + (conversation.model_id || user.selected_model || 'не выбрана') + '.' + workspace, { reply_markup: MENU });
   }
 }
 async function getMessageContent(env, msg, conversationId = '') {
@@ -331,7 +422,7 @@ async function getMessageContent(env, msg, conversationId = '') {
     } else {
       throw new Error('Не удалось сохранить файл в контексте диалога.');
     }
-    text += '\\n\\n[Файл: ' + fileName + ', ' + doc.text.length + ' симв.]';
+    text += '\n\n[Файл: ' + fileName + ', ' + doc.text.length + ' симв.]';
   }
   if (msg.photo && msg.photo.length) throw new Error('Изображения пока не поддерживаются. Отправь документ или текстовый файл.');
   return text.trim();
@@ -371,14 +462,21 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
     }
     const conversation = await env.DB.prepare('SELECT * FROM conversations WHERE id = ? AND telegram_user_id = ?').bind(conversationId, user.telegram_user_id).first();
     if (!conversation) throw new Error('Активный диалог не найден. Создай новый диалог и повтори запрос.');
-    const route = routeIntent(content, { repository: conversation.github_repository || '', ref: conversation.github_ref || 'main' });
-    if (route.repository && route.mode !== 'repo_list') {
+    const route = conversation.workspace_type === 'github'
+      ? (() => {
+          const selected = routeIntent(content, { repository: conversation.github_repository || '', ref: conversation.github_ref || 'main' });
+          return selected.mode === 'chat'
+            ? { mode: 'repo_read', repository: conversation.github_repository || null, ref: conversation.github_ref || 'main', needsRepository: !conversation.github_repository }
+            : selected;
+        })()
+      : { mode: 'chat' };
+    if (conversation.workspace_type === 'github' && route.repository && route.mode !== 'repo_list') {
       await env.DB.prepare('UPDATE conversations SET github_repository = ?, github_ref = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
         .bind(route.repository, route.ref || conversation.github_ref || 'main', conversation.id).run();
       conversation.github_repository = route.repository;
       conversation.github_ref = route.ref || conversation.github_ref || 'main';
     }
-    if (['repo_read', 'repo_edit'].includes(route.mode) && !route.repository) {
+    if (conversation.workspace_type === 'github' && ['repo_read', 'repo_edit'].includes(route.mode) && !route.repository) {
       await setStatus('🐙 Укажи репозиторий в формате owner/name или пришли ссылку GitHub.');
       return;
     }
@@ -428,7 +526,7 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
         }
         messages[lastUserIndex] = {
           ...messages[lastUserIndex],
-          content: String(messages[lastUserIndex].content || '') + '\\n\\nСодержимое файла ' + attachedFile.file_name + ':\\n' + fileText
+          content: String(messages[lastUserIndex].content || '') + '\n\nСодержимое файла ' + attachedFile.file_name + ':\n' + fileText
         };
       }
 
@@ -656,6 +754,25 @@ async function handleMessage(env, msg) {
   if (cmd === 'id') return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Твой Telegram ID: ' + id + '\n\nДобавь его в Worker Secret ALLOWED_USER_IDS.');
   if (!allowed(env, id)) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Нет доступа. Сначала /id, затем добавь свой ID в ALLOWED_USER_IDS в Cloudflare.');
   const user = await getUser(env, id);
+  if (user.pending_action === 'github_repo_draft') {
+    if (cmd === 'cancel') {
+      await env.DB.prepare("UPDATE users SET pending_action = '' WHERE telegram_user_id = ?").bind(user.telegram_user_id).run();
+      user.pending_action = '';
+      return showNewConversation(env, chat, user);
+    }
+    if (typeof msg.text !== 'string' || cmd) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Отправь название и необязательное описание обычным текстом: name | description. Для отмены — /cancel.');
+    const [rawName, ...descriptionParts] = raw.split('|');
+    const name = String(rawName || '').trim();
+    const description = descriptionParts.join('|').trim();
+    if (!/^[A-Za-z0-9_.-]{1,100}$/.test(name) || name === '.' || name === '..') {
+      return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Название должно содержать 1–100 символов: латинские буквы, цифры, дефис, точку или подчёркивание.');
+    }
+    if (description.length > 350) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Описание слишком длинное. Максимум 350 символов.');
+    const draft = JSON.stringify({ name, description });
+    await env.DB.prepare('UPDATE users SET pending_action = ? WHERE telegram_user_id = ?').bind(draft, user.telegram_user_id).run();
+    user.pending_action = draft;
+    return confirmNewRepository(env, chat, user, draft);
+  }
   if (user.pending_action === 'system_prompt') {
     if (cmd === 'cancel') {
       await env.DB.prepare("UPDATE users SET pending_action = '' WHERE telegram_user_id = ?")
@@ -694,8 +811,7 @@ async function handleMessage(env, msg) {
   if (['start', 'menu', 'help'].includes(cmd)) return sendMenu(env, chat, user);
   const normalizedText = raw.toLowerCase().replace(/ё/g, 'е').replace(/[.!?…]+$/g, '').replace(/\s+/g, ' ').trim();
   if (cmd === 'new' || ['новый диалог', 'начать новый диалог', 'создать новый диалог', 'начни новый диалог'].includes(normalizedText)) {
-    await createChat(env, user);
-    return presentUi(env, chat, user, '🆕 Новый диалог создан. Контекст предыдущего диалога не используется. Пиши сообщение.', { reply_markup: MENU });
+    return showNewConversation(env, chat, user);
   }
   if (cmd === 'restart') return confirmRestart(env, chat, user);
   if (cmd === 'models' || cmd === 'model') return showModels(env, chat, user);
@@ -728,6 +844,10 @@ async function handleMessage(env, msg) {
     return showSettings(env, chat, user, 'Стандартная системная инструкция восстановлена.');
   }
   const conversation = await activeChat(env, user);
+  if (!conversation.workspace_type) {
+    await env.DB.prepare("UPDATE conversations SET workspace_type = CASE WHEN github_repository IS NOT NULL AND github_repository != '' THEN 'github' ELSE 'chat' END WHERE id = ?").bind(conversation.id).run();
+    conversation.workspace_type = conversation.github_repository ? 'github' : 'chat';
+  }
   return replyToUser(env, user, chat, msg, conversation.id);
 }
 async function processQueuedUpdate(env, update) {
