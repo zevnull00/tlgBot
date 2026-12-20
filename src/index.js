@@ -191,6 +191,10 @@ async function completeOnce(env, model, messages, onProgress = async () => {}, s
     inputTokens
   };
 }
+async function reportGithubWriteProgress(env, chat, user, text) {
+  return presentUi(env, chat, user, '🐙 ' + text, { reply_markup: MENU });
+}
+
 async function handleCallback(env, cb) {
   const chat = cb.message?.chat?.id, id = cb.from?.id;
   if (!chat || !id) { await answerCallback(env.TELEGRAM_BOT_TOKEN, cb.id, 'Не удалось определить чат'); return; }
@@ -640,7 +644,17 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
       '\nТокены: ' + answer.usage.promptTokens + ' / ' + answer.usage.completionTokens +
       (answer.usage.estimated ? ' (оценка)' : '') +
       '\nПримерная стоимость: ' + (estimatedCost === null ? 'тариф модели не найден' : formatRub(estimatedCost));
-    if (statusMessage && finalText.length < 3800) {
+    if (answer.pendingPlanId) {
+      const markup = { inline_keyboard: [
+        [{ text: 'Создать PR', callback_data: 'githubplan:create:' + answer.pendingPlanId }],
+        [{ text: 'Отмена', callback_data: 'githubplan:cancel:' + answer.pendingPlanId }]
+      ] };
+      if (statusMessage && finalText.length < 3800) {
+        await editText(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id, finalText, { reply_markup: versionedReplyMarkup(markup, Number(user.ui_revision || 0) + 1) });
+      } else {
+        await sendText(env.TELEGRAM_BOT_TOKEN, chat, finalText, { reply_markup: markup });
+      }
+    } else if (statusMessage && finalText.length < 3800) {
       await editText(env.TELEGRAM_BOT_TOKEN, chat, statusMessage.message_id, finalText);
     } else {
       await sendText(env.TELEGRAM_BOT_TOKEN, chat, finalText);
