@@ -475,7 +475,7 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
             executeGithubReadFiles(env.GITHUB_TOKEN, {
               repository: route.repository, ref: index.commit_sha,
               paths: [need.path], start_line: need.startLine, end_line: need.endLine
-            }, fileCache, env.DB).then(JSON.parse)
+            }, fileCache, env.DB)
           ));
           const additions = extraPayloads.flatMap(payload => (payload.files || []).map(file => ({
             path: file.path + ' [строки ' + file.start_line + '–' + file.end_line + ' из ' + file.total_lines + ']',
