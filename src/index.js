@@ -506,21 +506,20 @@ async function processQueuedUpdate(env, update) {
   const updateId = Number(update?.update_id);
   if (!Number.isSafeInteger(updateId)) throw new Error('В очереди получено обновление без корректного update_id.');
 
+  const leaseSeconds = 600;
   const claim = await env.DB.prepare(
-    "INSERT INTO processed_updates (update_id, status) VALUES (?, 'processing') ON CONFLICT(update_id) DO NOTHING"
-  ).bind(updateId).run();
-  if (Number(claim?.meta?.changes || 0) === 0) {
-    const existing = await env.DB.prepare('SELECT status FROM processed_updates WHERE update_id = ?')
-      .bind(updateId).first();
-    if (existing?.status === 'completed' || existing?.status === 'processing') return 'duplicate';
-    throw new Error('Не удалось атомарно захватить Telegram update_id.');
-  }
+    "INSERT INTO processed_updates (update_id, status, lease_until) VALUES (?, 'processing', datetime('now', ?)) " +
+    "ON CONFLICT(update_id) DO UPDATE SET status = 'processing', lease_until = datetime('now', ?), completed_at = NULL " +
+    "WHERE processed_updates.status != 'completed' AND (processed_updates.lease_until IS NULL OR processed_updates.lease_until < CURRENT_TIMESTAMP)"
+  ).bind(updateId, '+' + leaseSeconds + ' seconds', '+' + leaseSeconds + ' seconds').run();
+  if (Number(claim?.meta?.changes || 0) === 0) return 'duplicate';
 
   try {
     if (update.callback_query) await handleCallback(env, update.callback_query);
     else if (update.message) await handleMessage(env, update.message);
-    await env.DB.prepare("UPDATE processed_updates SET status = 'completed' WHERE update_id = ?")
-      .bind(updateId).run();
+    await env.DB.prepare(
+      "UPDATE processed_updates SET status = 'completed', completed_at = CURRENT_TIMESTAMP, lease_until = NULL WHERE update_id = ?"
+    ).bind(updateId).run();
     return 'processed';
   } catch (error) {
     await env.DB.prepare('DELETE FROM processed_updates WHERE update_id = ?').bind(updateId).run().catch(() => {});
