@@ -415,7 +415,7 @@ export async function getGithubConnectionStatus(token) {
 /** Execute independent structured GitHub calls concurrently, preserving original order. */
 
 function parseGithubToolOutput(output) {
-  const value = JSON.parse(String(output || '{}'));
+  const value = typeof output === 'string' ? JSON.parse(output || '{}') : output || {};
   if (value?.status >= 400) throw new Error('GitHub API HTTP ' + value.status);
   return value?.data ?? value;
 }
@@ -457,12 +457,12 @@ export async function executeGithubIndexRepository(token, args, fileCache = new 
       ).bind(repository, refName, commitSha).first();
       if (cached?.tree_json) {
         const entries = JSON.parse(cached.tree_json);
-        return JSON.stringify({
+        return {
           repository, ref: refName, commit_sha: commitSha,
           tree_sha: cached.tree_sha, file_count: Number(cached.file_count || entries.length),
           tree_truncated: Boolean(cached.tree_truncated), paths_truncated: entries.length > 120, cached: true,
           files: entries.slice(0, 120)
-        });
+        };
       }
     } catch (error) {
       console.warn('GitHub repository index read failed:', error?.message || error);
@@ -498,11 +498,11 @@ export async function executeGithubIndexRepository(token, args, fileCache = new 
       console.warn('GitHub repository index write failed:', error?.message || error);
     }
   }
-  return JSON.stringify({
+  return {
     repository, ref: refName, commit_sha: commitSha, tree_sha: treeSha,
     file_count: entries.length, tree_truncated: Boolean(tree?.truncated), paths_truncated: entries.length > 120,
     cached: false, files: entries.slice(0, 120)
-  });
+  };
 }
 
 function sliceGithubSource(content, startLine, endLine) {
@@ -592,7 +592,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
       const output = await executeGithubRequestObject(token, {
         method: 'POST', path: '/graphql', body: { query }
       }, fileCache);
-      const graph = parseGithubToolOutput(output);
+      const graph = output;
       const repoData = graph?.data?.repository;
       for (const item of aliases) {
         const blob = repoData?.[item.alias];
@@ -626,7 +626,7 @@ export async function executeGithubReadFiles(token, args, fileCache = new Map(),
           const output = await executeGithubRequest(token, {
             method: 'GET', path: filePath + '?' + query.toString()
           }, fileCache);
-          const data = parseGithubToolOutput(output);
+          const data = output;
           const cacheUrl = new URL(filePath, API_BASE);
           cacheUrl.searchParams.set('ref', commitSha);
           const responseData = fileCache.get(cacheUrl.toString());
@@ -757,12 +757,12 @@ export async function executeGithubCommitFiles(token, args) {
       }
     }));
   }
-  return JSON.stringify({
+  return {
     repository, branch: branchName, base_branch: baseBranch,
     parent_sha: parentSha, commit_sha: commit.sha,
     changed_files: treeEntries.map(entry => entry.path),
     pull_request: pullRequest ? { number: pullRequest.number, url: pullRequest.html_url, title: pullRequest.title, state: pullRequest.state } : null
-  });
+  };
 }
 
 export async function executeGithubToolCalls(token, calls, {
@@ -785,8 +785,8 @@ export async function executeGithubToolCalls(token, calls, {
         const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : rawArgs;
         const toolName = fn.name || call.name || call.tool || 'github_api';
         if (toolName === 'github_index_repository') output = await executeGithubIndexRepository(token, args, fileCache, db);
-        else if (toolName === 'github_read_files') output = await executeGithubReadFiles(token, args, fileCache, db);
-        else if (toolName === 'github_commit_files') output = await executeGithubCommitFiles(token, args);
+        else if (toolName === 'github_read_files') output = JSON.stringify(await executeGithubReadFiles(token, args, fileCache, db));
+        else if (toolName === 'github_commit_files') output = JSON.stringify(await executeGithubCommitFiles(token, args));
         else output = await executeGithubRequest(token, args, fileCache);
       } catch (error) {
         output = JSON.stringify({ error: String(error?.message || error).slice(0, 1200) });
