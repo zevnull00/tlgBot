@@ -351,6 +351,22 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
         current: { role: 'user', content: currentMessage?.content || content },
         maxChars: config.maxContextTokens * 4
       });
+      const attachedFile = await env.DB.prepare(
+        'SELECT file_name, extracted_text FROM conversation_files WHERE conversation_id = ? ORDER BY created_at DESC, id DESC LIMIT 1'
+      ).bind(conversation.id).first();
+      const explicitFileMention = attachedFile && content.toLowerCase().includes(String(attachedFile.file_name || '').toLowerCase());
+      if (attachedFile && (explicitFileMention || /^\\[(?:файл|file):/i.test(content))) {
+        const lastUserIndex = messages.length - 1;
+        const fileText = String(attachedFile.extracted_text || '');
+        const fileBudget = Math.max(1000, config.maxContextTokens * 2);
+        if (fileText.length > fileBudget) {
+          throw new Error('Текст файла слишком велик для текущего контекста. Уточни нужные разделы или отправь файл меньшими частями.');
+        }
+        messages[lastUserIndex] = {
+          ...messages[lastUserIndex],
+          content: String(messages[lastUserIndex].content || '') + '\\n\\nСодержимое файла ' + attachedFile.file_name + ':\\n' + fileText
+        };
+      }
 
       if (route.mode === 'chat') {
         answer = await completeOnce(env, modelId, messages, reportProgress, 'chat');
