@@ -6,6 +6,7 @@ import { routeIntent } from './router.js';
 import { estimateMessagesTokens, packRepositoryFiles } from './token-budget.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { estimateCostRub, formatModelPrice, formatRub } from './pricing.js';
+import { normalizeSystemPrompt } from './system-prompt.js';
 import { versionedReplyMarkup, parseVersionedCallback } from './ui.js';
 import { executeGithubIndexRepository, executeGithubReadFiles, formatRepositoryList, getGithubConnectionStatus, listAuthenticatedUserRepositories } from './github.js';
 
@@ -128,10 +129,12 @@ async function deleteConversation(env, chat, user, conversationId) {
   user.active_conversation_id = user.active_conversation_id === conversationId ? (replacement?.id || null) : user.active_conversation_id;
   return showHistory(env, chat, user, 0);
 }
-async function showSettings(env, chat, user) {
-  return presentUi(env, chat, user, '⚙️ Настройки\n\nСистемная инструкция: ' + (user.system_prompt ? 'задана' : 'не задана') + '\nИзменить её можно командой /prompt текст.',
+async function showSettings(env, chat, user, notice = '') {
+  const prefix = notice ? String(notice) + '\n\n' : '';
+  return presentUi(env, chat, user, '⚙️ Настройки\n\n' + prefix + 'Системный промпт: ' + (user.system_prompt ? 'задан' : 'не задан') + '\nНажми «Изменить», чтобы отправить новую инструкцию.',
     { reply_markup: { inline_keyboard: [
       [{ text: '🐙 Проверить GitHub', callback_data: 'githubstatus' }],
+      [{ text: '✏️ Изменить системный промпт', callback_data: 'promptedit' }],
       [{ text: '📝 Посмотреть инструкцию', callback_data: 'promptshow' }],
       [{ text: '♻️ Сбросить инструкцию', callback_data: 'promptresetask' }],
       [{ text: '↩️ Главное меню', callback_data: 'menu' }]
@@ -253,7 +256,24 @@ async function handleCallback(env, cb) {
       return presentUi(env, chat, user, '🐙 Не удалось подключиться к GitHub: ' + String(error?.message || error).slice(0, 1400), { reply_markup: MENU });
     }
   }
-  if (data === 'promptshow') return presentUi(env, chat, user, '📝 Системная инструкция\n\n' + (user.system_prompt || '(не задана)'), { reply_markup: MENU });
+  if (data === 'promptedit') {
+    await env.DB.prepare("UPDATE users SET pending_action = 'system_prompt' WHERE telegram_user_id = ?")
+      .bind(user.telegram_user_id).run();
+    user.pending_action = 'system_prompt';
+    return presentUi(env, chat, user,
+      '✏️ Ввод системного промпта\n\nОтправь следующим сообщением новую системную инструкцию. Можно использовать несколько строк.\n\nМаксимум — 3000 символов. Текущая инструкция останется активной, пока новая не будет сохранена.',
+      { reply_markup: { inline_keyboard: [[{ text: '❌ Отмена', callback_data: 'prompteditcancel' }]] } });
+  }
+  if (data === 'prompteditcancel') {
+    await env.DB.prepare("UPDATE users SET pending_action = '' WHERE telegram_user_id = ?")
+      .bind(user.telegram_user_id).run();
+    user.pending_action = '';
+    return showSettings(env, chat, user, 'Ввод системного промпта отменён.');
+  }
+  if (data === 'promptshow') return presentUi(env, chat, user, '📝 Системная инструкция\n\n' + (user.system_prompt || '(не задана)'), { reply_markup: { inline_keyboard: [
+    [{ text: '✏️ Изменить', callback_data: 'promptedit' }],
+    [{ text: '↩️ Настройки', callback_data: 'settings' }]
+  ] } });
   if (data === 'promptresetask') return presentUi(env, chat, user, 'Сбросить системную инструкцию?', { reply_markup: { inline_keyboard: [
     [{ text: '♻️ Да, сбросить', callback_data: 'promptresetconfirm' }], [{ text: '↩️ Отмена', callback_data: 'settings' }]
   ] } });
@@ -629,6 +649,34 @@ async function handleMessage(env, msg) {
   if (cmd === 'id') return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Твой Telegram ID: ' + id + '\n\nДобавь его в Worker Secret ALLOWED_USER_IDS.');
   if (!allowed(env, id)) return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Нет доступа. Сначала /id, затем добавь свой ID в ALLOWED_USER_IDS в Cloudflare.');
   const user = await getUser(env, id);
+  if (user.pending_action === 'system_prompt') {
+    if (cmd === 'cancel') {
+      await env.DB.prepare("UPDATE users SET pending_action = '' WHERE telegram_user_id = ?")
+        .bind(user.telegram_user_id).run();
+      user.pending_action = '';
+      return showSettings(env, chat, user, 'Ввод системного промпта отменён.');
+    }
+    if (!cmd) {
+      if (typeof msg.text !== 'string') {
+        return sendText(env.TELEGRAM_BOT_TOKEN, chat, 'Ожидаю текст системного промпта. Пришли его обычным текстовым сообщением или нажми «Отмена».');
+      }
+      let prompt;
+      try {
+        prompt = normalizeSystemPrompt(msg.text);
+      } catch (error) {
+        return sendText(env.TELEGRAM_BOT_TOKEN, chat, '⚠️ ' + String(error?.message || error) + '\n\nОтправь корректный текст или нажми «Отмена».');
+      }
+      await env.DB.prepare("UPDATE users SET system_prompt = ?, pending_action = '', updated_at = CURRENT_TIMESTAMP WHERE telegram_user_id = ? AND pending_action = 'system_prompt'")
+        .bind(prompt, user.telegram_user_id).run();
+      user.system_prompt = prompt;
+      user.pending_action = '';
+      return showSettings(env, chat, user, '✅ Системный промпт сохранён и будет использоваться в следующих запросах.');
+    }
+    // A slash command exits prompt-entry mode instead of being saved as prompt text.
+    await env.DB.prepare("UPDATE users SET pending_action = '' WHERE telegram_user_id = ?")
+      .bind(user.telegram_user_id).run();
+    user.pending_action = '';
+  }
   if (['start', 'menu', 'help'].includes(cmd)) return sendMenu(env, chat, user);
   const normalizedText = raw.toLowerCase().replace(/ё/g, 'е').replace(/[.!?…]+$/g, '').replace(/\s+/g, ' ').trim();
   if (cmd === 'new' || ['новый диалог', 'начать новый диалог', 'создать новый диалог', 'начни новый диалог'].includes(normalizedText)) {
