@@ -388,10 +388,11 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
         });
         const keywords = content.toLowerCase().split(/[^a-zа-я0-9_./-]+/i).filter(word => word.length >= 3);
         const scored = files.map(file => {
-          const path = file.path.toLowerCase();
-          let score = /(^|\\/)readme(?:\\.|$)/.test(path) ? 5 : 0;
-          if (/(^|\\/)(package\\.json|wrangler\\.toml|vite\\.config|tsconfig\\.json|pyproject\\.toml|Cargo\\.toml)$/.test(path)) score += 3;
-          if (/(^|\\/)(index|main|app|server|worker)\\.(js|mjs|ts|py|go|rs)$/.test(path)) score += 2;
+          const path = file.path.toLowerCase().replaceAll('\\', '/');
+          const base = path.split('/').at(-1) || '';
+          let score = /^readme(?:\.|$)/.test(base) ? 5 : 0;
+          if (/^(package\.json|wrangler\.toml|vite\.config(?:\..+)?|tsconfig\.json|pyproject\.toml|cargo\.toml)$/i.test(base)) score += 3;
+          if (/^(index|main|app|server|worker)\.(js|mjs|ts|py|go|rs)$/i.test(base)) score += 2;
           for (const word of keywords) if (path.includes(word)) score += 1;
           return { ...file, score };
         }).sort((x, y) => y.score - x.score || x.path.localeCompare(y.path));
