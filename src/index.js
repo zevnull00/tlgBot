@@ -173,6 +173,7 @@ async function withProgressHeartbeat(operation, onProgress, label, intervalMs = 
 }
 
 async function completeOnce(env, model, messages, onProgress = async () => {}, stage = 'chat') {
+  const inputTokens = estimateMessagesTokens(messages);
   await onProgress(stage === 'chat' ? '🧠 Отправляю запрос модели...' : '🧠 Анализирую содержимое репозитория...');
   const result = await withProgressHeartbeat(() => createCompletion(env.REGCLOUD_API_KEY, {
     model,
@@ -186,7 +187,8 @@ async function completeOnce(env, model, messages, onProgress = async () => {}, s
   return {
     answer: result.answer,
     usage: result.usage,
-    model: result.model || model
+    model: result.model || model,
+    inputTokens
   };
 }
 async function handleCallback(env, cb) {
@@ -460,6 +462,7 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
           task_input_tokens_estimated: taskInputUsed, context_budget_tokens: config.repoContextTokens
         }));
         answer = await completeOnce(env, modelId, repoMessages, reportProgress, 'repo_read');
+        taskInputUsed += answer.inputTokens;
         const needMatch = answer.answer.match(/(?:^|\\n)NEED:\\s*([^:\\n]+):(\\d+)-(\\d+)/gi);
         const needs = [];
         for (const raw of needMatch || []) {
@@ -500,14 +503,20 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
             { role: 'user', content: expanded.context + '\\n\\nДополни предыдущий анализ. Ответь обязательно; если данных всё ещё не хватает, перечисли ограничения обычным текстом без новых NEED.' }
           ];
           const secondInputTokens = estimateMessagesTokens(secondMessages);
-          if (taskInputUsed + secondInputTokens > taskInputBudget) throw new Error('Исчерпан общий бюджет входных токенов для второго анализа.');
+          if (taskInputUsed + secondInputTokens > taskInputBudget) {
+            console.warn(JSON.stringify({ mode: 'repo_read', stage: 'need_skipped', reason: 'task_input_budget', task_input_tokens_estimated: taskInputUsed, next_call_tokens: secondInputTokens, task_budget_tokens: taskInputBudget }));
+            answer.answer += '\\n\\nНе удалось дочитать дополнительные фрагменты: исчерпан общий бюджет входных токенов. Вывод сделан по уже прочитанным файлам.';
+          } else {
           taskInputUsed += secondInputTokens;
           answer = await completeOnce(env, modelId, secondMessages, reportProgress, 'repo_read');
+          taskInputUsed += answer.inputTokens;
           console.log(JSON.stringify({
             mode: 'repo_read', stage: 'need', files_requested: needs.length,
             input_tokens_estimated: estimateMessagesTokens(secondMessages),
-            context_budget_tokens: config.repoContextTokens
+            context_budget_tokens: config.repoContextTokens,
+            task_input_tokens_estimated: taskInputUsed
           }));
+          }
         }
         answer.model = modelId;
       } else {
