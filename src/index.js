@@ -259,16 +259,26 @@ async function handleCallback(env, cb) {
     return presentUi(env, chat, user, 'Продолжаем «' + conversation.title + '». Модель: ' + (conversation.model_id || user.selected_model || 'не выбрана') + '.', { reply_markup: MENU });
   }
 }
-async function getMessageContent(env, msg) {
+async function getMessageContent(env, msg, conversationId = '') {
   let text = String(msg.text || msg.caption || '').trim();
   if (msg.document) {
     const file = await downloadTelegramFile(env.TELEGRAM_BOT_TOKEN, msg.document.file_id, FILE_LIMIT_BYTES);
     const doc = await extractDocumentText(msg.document.file_name || 'file', msg.document.mime_type, file.bytes);
-    text += '\n\n[Файл: ' + (msg.document.file_name || 'без имени') + '; ' + doc.details + ']\n' + doc.text;
+    const fileName = String(msg.document.file_name || 'file').slice(0, 255);
+    const mimeType = String(msg.document.mime_type || '').slice(0, 120);
+    if (conversationId && env.DB) {
+      await env.DB.prepare(
+        'INSERT INTO conversation_files (conversation_id, file_name, mime_type, extracted_text, text_chars) VALUES (?, ?, ?, ?, ?)'
+      ).bind(conversationId, fileName, mimeType, doc.text, doc.text.length).run();
+    } else {
+      throw new Error('Не удалось сохранить файл в контексте диалога.');
+    }
+    text += '\\n\\n[Файл: ' + fileName + ', ' + doc.text.length + ' симв.]';
   }
   if (msg.photo && msg.photo.length) throw new Error('Изображения пока не поддерживаются. Отправь документ или текстовый файл.');
   return text.trim();
 }
+
 async function replyToUser(env, user, chat, msg) {
   let statusMessage = null;
   let answerSent = false;
