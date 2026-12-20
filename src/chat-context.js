@@ -4,10 +4,6 @@ function messageSize(message) {
   return JSON.stringify(message).length;
 }
 
-function isCompleteTurnPair(userMessage, assistantMessage) {
-  return userMessage?.role === 'user' && assistantMessage?.role === 'assistant';
-}
-
 /**
  * Builds a bounded transcript without mutating caller data.
  * The current user request is always retained in full.
