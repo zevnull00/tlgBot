@@ -1,5 +1,6 @@
 import { answerCallback, deleteMessage, downloadTelegramFile, editText, editReplyMarkup, replaceUiMessage, sendText, sendTyping } from './telegram.js';
-import { compactAgentMessages, createCompletion, getModels } from './regcloud.js';
+import { createCompletion, getModels } from './regcloud.js';
+import { buildChatContext } from './chat-context.js';
 import { extractDocumentText, FILE_LIMIT_BYTES } from './files.js';
 import { estimateCostRub, formatModelPrice, formatRub } from './pricing.js';
 import { versionedReplyMarkup, parseVersionedCallback } from './ui.js';
@@ -182,8 +183,6 @@ async function completeWithAgent(env, model, messages, onProgress = async () => 
   const complete = async (maxTokens, label) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error('Агент превысил безопасный лимит выполнения в 10 минут. Попробуй продолжить задачу отдельным сообщением.');
-    const boundedMessages = compactAgentMessages(messages, { maxMessages: 8, maxChars: 24000 });
-    messages.splice(0, messages.length, ...boundedMessages);
     const estimatedPromptTokens = Math.ceil(JSON.stringify(messages).length / 3.5);
     if (promptTokens + estimatedPromptTokens > MAX_AGENT_PROMPT_TOKENS) {
       throw new Error('Остановил задачу до перерасхода: достигнут лимит контекста агента (' + MAX_AGENT_PROMPT_TOKENS + ' входных токенов на задачу). Разбей запрос на более узкие шаги.');
@@ -426,8 +425,19 @@ async function replyToUser(env, user, chat, msg) {
       const result = await env.DB.prepare('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 24')
         .bind(conversation.id).all();
 
-      const messages = [];
-      if (user.system_prompt) messages.push({ role: 'system', content: user.system_prompt });
+      const history = (result.results || []).reverse();
+      const currentMessage = history.pop();
+      const priorHistory = history;
+      const messages = buildChatContext({
+        systemPrompt: user.system_prompt || '',
+        history: priorHistory,
+        current: { role: 'user', content: currentMessage?.content || content },
+        maxChars: 100000
+      });
+      /* Legacy GitHub flow temporarily keeps its instruction until deterministic routing lands. */
+      if (env.GITHUB_TOKEN) messages.splice(user.system_prompt ? 1 : 0, 0, { role: 'system', content: GITHUB_AGENT_INSTRUCTIONS + '\\nGitHub-интеграция включена.' });
+      else messages.splice(user.system_prompt ? 1 : 0, 0, { role: 'system', content: GITHUB_AGENT_INSTRUCTIONS + '\\nGitHub-интеграция пока не настроена: Secret GITHUB_TOKEN отсутствует.' });
+      /*
       messages.push({
         role: 'system',
         content: GITHUB_AGENT_INSTRUCTIONS + (env.GITHUB_TOKEN
