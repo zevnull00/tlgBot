@@ -218,8 +218,8 @@ async function handleCallback(env, cb) {
   }
   if (data.startsWith('githubplan:create:')) {
     const planId = data.slice('githubplan:create:'.length);
-    const claim = await env.DB.prepare("UPDATE github_edit_plans SET status = 'creating' WHERE id = ? AND telegram_user_id = ? AND status = 'pending' AND expires_at > CURRENT_TIMESTAMP")
-      .bind(planId, user.telegram_user_id).run();
+    const claim = await env.DB.prepare("UPDATE github_edit_plans SET status = 'creating' WHERE id = ? AND telegram_user_id = ? AND conversation_id = ? AND status = 'pending' AND expires_at > CURRENT_TIMESTAMP")
+      .bind(planId, user.telegram_user_id, user.active_conversation_id || '').run();
     if (Number(claim?.meta?.changes || 0) !== 1) return presentUi(env, chat, user, 'План не найден, истёк или уже обрабатывается. Подготовь изменения заново.', { reply_markup: MENU });
     const plan = await env.DB.prepare("SELECT * FROM github_edit_plans WHERE id = ? AND telegram_user_id = ? AND status = 'creating'")
       .bind(planId, user.telegram_user_id).first();
