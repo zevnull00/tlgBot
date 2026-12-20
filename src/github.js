@@ -66,6 +66,269 @@ export function formatRepositoryList(result) {
   return lines.join('\n').trim();
 }
 
+async function executeGithubRequestObject(token, input, fileCache = new Map()) {
+  const normalizedToken = String(token || '').trim();
+  if (!normalizedToken) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
+  const method = String(input?.method || 'GET').toUpperCase();
+  if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    throw new Error('Неподдерживаемый HTTP-метод GitHub API.');
+  }
+  const path = String(input?.path || '');
+  if (!path.startsWith('/') || path.startsWith('//')) {
+    throw new Error('GitHub API path должен начинаться с / и быть относительным.');
+  }
+  const url = new URL(path, API_BASE);
+  if (url.origin !== API_BASE) throw new Error('Разрешены только адреса api.github.com.');
+
+  // Line range parameters are local-only. Cache the raw file by the actual
+  // Contents URL, so later ranges and in-flight duplicate requests reuse one fetch.
+  const isContentsFile = method === 'GET' && /^\/repos\/[^/]+\/[^/]+\/contents\//.test(url.pathname);
+  const requestedStart = Number(url.searchParams.get('start_line') || 1);
+  const requestedEnd = Number(url.searchParams.get('end_line') || (requestedStart + MAX_FILE_CHUNK_LINES - 1));
+  if (isContentsFile) {
+    url.searchParams.delete('start_line');
+    url.searchParams.delete('end_line');
+  }
+
+  const options = {
+    method,
+    headers: {
+      authorization: 'Bearer ' + normalizedToken,
+      'user-agent': GITHUB_USER_AGENT,
+      accept: isContentsFile ? 'application/vnd.github.raw+json' : 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'content-type': 'application/json'
+    },
+    signal: AbortSignal.timeout(20000)
+  };
+  if (['POST', 'PUT', 'PATCH'].includes(method) && input.body !== undefined && input.body !== null) {
+    options.body = JSON.stringify(input.body);
+  }
+
+  const cacheKey = isContentsFile ? url.toString() : null;
+  let responseData;
+  if (isContentsFile && fileCache.has(cacheKey)) {
+    responseData = await fileCache.get(cacheKey);
+  } else {
+    const pending = (async () => {
+      const response = await fetch(url.toString(), options);
+      const raw = await response.text();
+      if (!response.ok) {
+        let errorPayload = raw;
+        try { errorPayload = raw ? JSON.parse(raw) : null; } catch {}
+        const detail = errorPayload && typeof errorPayload === 'object'
+          ? errorPayload.message || JSON.stringify(errorPayload)
+          : String(errorPayload || response.statusText);
+        const error = new Error('GitHub API HTTP ' + response.status + ': ' + String(detail).slice(0, 1200));
+        error.status = response.status;
+        throw error;
+      }
+      return {
+        status: response.status,
+        headers: Array.from(response.headers.entries()),
+        raw
+      };
+    })();
+
+    if (isContentsFile) fileCache.set(cacheKey, pending);
+    try {
+      responseData = await pending;
+      const responseHeaders = new Headers(responseData.headers);
+      if (isContentsFile && !(responseHeaders.get('content-type') || '').includes('json')) {
+        fileCache.set(cacheKey, responseData);
+      } else if (isContentsFile) {
+        fileCache.delete(cacheKey);
+      }
+    } catch (error) {
+      if (isContentsFile && fileCache.get(cacheKey) === pending) fileCache.delete(cacheKey);
+      throw error;
+    }
+  }
+
+  // Never synthesize a replacement Response: preserve pagination and auth headers.
+  const responseHeaders = new Headers(responseData.headers);
+  const contentType = responseHeaders.get('content-type') || '';
+  if (isContentsFile && !contentType.includes('json')) {
+    const allLines = responseData.raw.split(/\r?\n/);
+    const startLine = Math.max(1, Number.isFinite(requestedStart) ? Math.floor(requestedStart) : 1);
+    const endLine = Math.max(startLine, Math.min(
+      Number.isFinite(requestedEnd) ? Math.floor(requestedEnd) : startLine + MAX_FILE_CHUNK_LINES - 1,
+      startLine + MAX_FILE_CHUNK_LINES - 1,
+      allLines.length
+    ));
+    const selected = allLines.slice(startLine - 1, endLine);
+    let content = '';
+    let included = 0;
+    for (const line of selected) {
+      const addition = (included ? '\n' : '') + line;
+      if (content.length + addition.length > MAX_FILE_CHUNK_CHARS) break;
+      content += addition;
+      included += 1;
+    }
+    const actualEnd = included ? startLine + included - 1 : startLine - 1;
+    return {
+      status: responseData.status,
+      data: {
+        path: url.pathname,
+        start_line: startLine,
+        end_line: actualEnd,
+        total_lines: allLines.length,
+        content,
+        truncated: actualEnd < endLine,
+        has_more: actualEnd < allLines.length,
+        next_start_line: actualEnd < allLines.length ? actualEnd + 1 : null
+      }
+    };
+  }
+
+  let payload = responseData.raw;
+  try { payload = responseData.raw ? JSON.parse(responseData.raw) : null; } catch {}
+  const nextLink = responseHeaders.get('link') || '';
+  const nextMatch = nextLink.match(/<([^>]+)>;\s*rel="next"/);
+  const compactObject = value => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    const output = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (item == null || item === '' || key === 'node_id' || key === '_links') continue;
+      if (key.endsWith('_url') && key !== 'html_url') continue;
+      if (key === 'owner' || key === 'user') {
+        if (item && typeof item === 'object' && item.login) output[key] = item.login;
+        continue;
+      }
+      if (Array.isArray(item)) {
+        const limit = /^(items|repositories|tree|files|commits|issues|pulls)$/.test(key) ? 100 : 50;
+        const kept = item.slice(0, limit).map(entry => compactObject(entry));
+        output[key] = kept;
+        if (item.length > limit) output[key + '_pagination'] = {
+          total: item.length, shown: kept.length, next_page: 2
+        };
+      } else {
+        output[key] = compactObject(item);
+      }
+    }
+    return output;
+  };
+  if (Array.isArray(payload)) {
+    const limit = 100;
+    const kept = payload.slice(0, limit).map(entry => compactObject(entry));
+    payload = payload.length > limit
+      ? { total: payload.length, shown: kept.length, next_page: 2, items: kept }
+      : kept;
+  } else {
+    payload = compactObject(payload);
+  }
+  const result = {
+    status: responseData.status,
+    data: payload,
+    ...(responseHeaders.get('x-oauth-scopes') ? { token_scopes: responseHeaders.get('x-oauth-scopes') } : {}),
+    ...(nextMatch ? { next_page: new URL(nextMatch[1]).pathname + new URL(nextMatch[1]).search } : {})
+  };
+  return result;
+}
+
+export async function executeGithubRequest(token, input, fileCache = new Map()) {
+  return JSON.stringify(await executeGithubRequestObject(token, input, fileCache));
+}
+
+export function isRepositoryListRequest(text) {
+  const value = String(text || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
+
+  // This fast path bypasses the LLM and every coding tool. Keep it narrow:
+  // generic verbs elsewhere in a task must not trigger repository listing.
+  const explicitRussianList = /(?:покажи|показать|список|перечисли|перечислить)\s+(?:мои?\s+)?(?:репозитори\w*|репо\b)/i.test(value)
+    || /(?:мои?\s+)?(?:репозитори\w*|репо\b)\s+(?:github\s+)?(?:аккаунта|аккаунте)/i.test(value);
+  const explicitEnglishList = /\b(?:show|list|display)\s+(?:my\s+)?(?:github\s+)?repos?\b/i.test(value)
+    || /\bmy\s+(?:github\s+)?repos?\b/i.test(value);
+  return explicitRussianList || explicitEnglishList;
+}
+
+export async function listAuthenticatedUserRepositories(token, options = {}) {
+  const normalizedToken = String(token || '').trim();
+  if (!normalizedToken) throw new Error('В Cloudflare Worker не найден Secret GITHUB_TOKEN.');
+  const maxPages = Math.max(1, Math.min(20, Number(options.maxPages) || 10));
+  const headers = {
+    authorization: 'Bearer ' + normalizedToken,
+    'user-agent': GITHUB_USER_AGENT,
+    accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28'
+  };
+  let url = new URL('/user/repos?per_page=100&sort=updated&direction=desc', API_BASE);
+  const repositories = [];
+  let pagesFetched = 0;
+
+  while (url && pagesFetched < maxPages) {
+    if (url.origin !== API_BASE) throw new Error('GitHub вернул ссылку пагинации за пределы api.github.com.');
+    pagesFetched += 1;
+    if (typeof options.onPage === 'function') await options.onPage(pagesFetched);
+
+    const response = await fetch(url.toString(), {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(15000)
+    });
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new Error('GitHub вернул некорректный ответ при получении списка репозиториев.');
+    }
+    if (!response.ok) {
+      throw new Error(formatGithubAuthError(response, payload, getTokenType(normalizedToken)));
+    }
+    if (!Array.isArray(payload)) {
+      throw new Error('GitHub вернул неожиданный формат списка репозиториев.');
+    }
+
+    repositories.push(...payload.map(repository => ({
+      name: String(repository.full_name || repository.name || 'Без названия'),
+      description: repository.description == null ? '' : String(repository.description),
+      url: String(repository.html_url || ''),
+      updatedAt: String(repository.updated_at || '')
+    })));
+
+    const link = response.headers.get('link') || '';
+    const next = link.match(/<([^>]+)>;\s*rel="next"/);
+    url = next ? new URL(next[1]) : null;
+  }
+
+  repositories.sort((a, b) => Date.parse(b.updatedAt || 0) - Date.parse(a.updatedAt || 0));
+  return {
+    repositories,
+    pagesFetched,
+    truncated: Boolean(url)
+  };
+}
+
+export function formatRepositoryList(result) {
+  const repositories = Array.isArray(result?.repositories) ? result.repositories : [];
+  if (!repositories.length) return '🐙 В доступных репозиториях GitHub ничего не найдено.';
+
+  const lines = [
+    '🐙 Репозитории GitHub: ' + repositories.length,
+    'Сортировка: по последнему обновлению, сначала новые.',
+    ''
+  ];
+
+  repositories.forEach((repository, index) => {
+    const date = repository.updatedAt && !Number.isNaN(Date.parse(repository.updatedAt))
+      ? new Date(repository.updatedAt).toISOString().replace('T', ' ').slice(0, 16) + ' UTC'
+      : 'дата неизвестна';
+    lines.push(
+      (index + 1) + '. ' + repository.name,
+      'Описание: ' + (repository.description.trim() || 'не указано'),
+      'Обновлён: ' + date,
+      repository.url,
+      ''
+    );
+  });
+
+  if (result.truncated) {
+    lines.push('⚠️ Показаны первые ' + repositories.length + ' репозиториев. Сработал защитный предел пагинации.');
+  }
+  return lines.join('\n').trim();
+}
+
+
 function getTokenType(token) {
   if (token.startsWith('github_pat_')) return 'Fine-grained Personal Access Token';
   if (token.startsWith('ghp_')) return 'Personal Access Token (classic)';
