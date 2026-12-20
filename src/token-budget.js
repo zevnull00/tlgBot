@@ -25,7 +25,6 @@ export function packRepositoryFiles(files, {
   const fixedTokens = estimateTextTokens(header);
   if (fixedTokens >= budget) throw new RangeError('Вопрос и метаданные репозитория превышают бюджет контекста.');
   let remaining = budget - fixedTokens;
-  const includedTokenRecords = [];
   const included = [];
   const omitted = [];
   for (const file of Array.isArray(files) ? files : []) {
@@ -36,7 +35,6 @@ export function packRepositoryFiles(files, {
     const tokens = estimateTextTokens(full);
     if (tokens <= remaining) {
       included.push({ path, content, tokens, truncated: false });
-      includedTokenRecords.push({ path, content, tokens, truncated: false });
       remaining -= tokens;
       continue;
     }
