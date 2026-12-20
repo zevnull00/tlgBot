@@ -1,4 +1,5 @@
 const API_BASE = 'https://api.github.com';
+const GITHUB_USER_AGENT = 'REG.AI-Telegram-Bot/1.0';
 
 const MAX_RESPONSE_CHARS = 14000;
 const MAX_FILE_CHUNK_CHARS = 9000;
