@@ -471,20 +471,16 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
         }
         if (needs.length) {
           await reportProgress('🐙 GitHub: дочитываю ' + needs.length + ' дополнительных фрагментов...');
-          const extra = await executeGithubReadFiles(env.GITHUB_TOKEN, {
-            repository: route.repository, ref: index.commit_sha,
-            paths: needs.map(item => item.path),
-            start_line: Math.min(...needs.map(item => item.startLine)),
-            end_line: Math.max(...needs.map(item => item.endLine))
-          }, fileCache, env.DB);
-          const extraPayload = JSON.parse(extra);
-          const additions = (extraPayload.files || []).map(file => {
-            const need = needs.find(item => item.path === file.path);
-            return {
-              path: file.path + ' [строки ' + file.start_line + '–' + file.end_line + ' из ' + file.total_lines + ']',
-              content: file.content
-            };
-          });
+          const extraPayloads = await Promise.all(needs.map(need =>
+            executeGithubReadFiles(env.GITHUB_TOKEN, {
+              repository: route.repository, ref: index.commit_sha,
+              paths: [need.path], start_line: need.startLine, end_line: need.endLine
+            }, fileCache, env.DB).then(JSON.parse)
+          ));
+          const additions = extraPayloads.flatMap(payload => (payload.files || []).map(file => ({
+            path: file.path + ' [строки ' + file.start_line + '–' + file.end_line + ' из ' + file.total_lines + ']',
+            content: file.content
+          })));
           const expanded = packRepositoryFiles([
             ...packed.files.map(file => ({ path: file.path, content: file.content })),
             ...additions
