@@ -520,10 +520,73 @@ async function replyToUser(env, user, chat, msg, conversationId = '') {
         }
         answer.model = modelId;
       } else {
+        if (!env.GITHUB_TOKEN) throw new Error('GitHub-интеграция не настроена: отсутствует Secret GITHUB_TOKEN.');
+        await reportProgress('✏️ Готовлю предложение изменений; запись в GitHub пока не выполняется...');
+        const fileCache = new Map();
+        const index = await executeGithubIndexRepository(env.GITHUB_TOKEN, {
+          repository: route.repository, ref: route.ref || 'main'
+        }, fileCache, env.DB);
+        const read = await executeGithubReadFiles(env.GITHUB_TOKEN, {
+          repository: route.repository, ref: index.commit_sha,
+          paths: (index.files || []).slice(0, 10).map(file => file.path)
+        }, fileCache, env.DB);
+        const sourceFiles = (read.files || []).filter(file => typeof file.content === 'string' && !file.error);
+        const editContext = packRepositoryFiles(sourceFiles, {
+          maxTokens: Math.min(config.repoContextTokens, 20000),
+          question: content, repository: route.repository, commitSha: index.commit_sha
+        });
+        const editMessages = [
+          { role: 'system', content: 'Ты предлагаешь безопасный набор изменений в репозитории. Верни только JSON: {"summary":"...","files":[{"path":"...","edits":[{"old":"точный старый текст","new":"новый текст"}]} или {"path":"...","content":"полное новое содержимое"}],"commit_message":"...","pr_title":"...","pr_body":"..."}. Для существующих файлов предпочитай edits. Не удаляй файлы. Все пути должны быть из исходников. Не утверждай, что изменения уже внесены.' },
+          { role: 'user', content: editContext.context }
+        ];
+        const proposed = await completeOnce(env, modelId, editMessages, reportProgress, 'repo_edit');
+        const jsonText = proposed.answer.replace(/^`{3}(?:json)?\s*/i, '').replace(/\s*`{3}$/i, '');
+        const parsed = JSON.parse(jsonText.slice(jsonText.indexOf('{'), jsonText.lastIndexOf('}') + 1));
+        if (!Array.isArray(parsed.files) || !parsed.files.length || parsed.files.length > 40) throw new Error('Модель вернула пустой или слишком большой план изменений.');
+        const contents = new Map(sourceFiles.map(file => [file.path, file.content]));
+        const changes = [];
+        for (const filePlan of parsed.files) {
+          const path = String(filePlan.path || '');
+          if (!contents.has(path)) throw new Error('План содержит путь, который не был прочитан: ' + path);
+          let nextContent;
+          if (Array.isArray(filePlan.edits)) {
+            nextContent = contents.get(path);
+            for (const edit of filePlan.edits) {
+              if (typeof edit?.old !== 'string' || typeof edit?.new !== 'string' || !edit.old) throw new Error('Некорректный edit для ' + path);
+              const occurrences = nextContent.split(edit.old).length - 1;
+              if (occurrences !== 1) throw new Error('Текст для замены в ' + path + ' найден ' + occurrences + ' раз; требуется ровно одно совпадение.');
+              nextContent = nextContent.replace(edit.old, edit.new);
+            }
+          } else if (typeof filePlan.content === 'string') nextContent = filePlan.content;
+          else throw new Error('Для ' + path + ' нужны edits или content.');
+          changes.push({ path, content: nextContent });
+        }
+        const patchText = changes.map(change => {
+          const before = contents.get(change.path).split('\n');
+          const after = change.content.split('\n');
+          return '--- a/' + change.path + '\n+++ b/' + change.path +
+            '\n@@ preview (полное сравнение) @@\n-' + before.slice(0, 120).join('\n-') +
+            '\n+' + after.slice(0, 120).join('\n+');
+        }).join('\n\n');
+        const planId = crypto.randomUUID();
+        const branchName = 'bot/' + planId.slice(0, 8);
+        const summary = String(parsed.summary || 'Предложение изменений').slice(0, 1200);
+        const commitMessage = String(parsed.commit_message || 'Apply requested repository changes').slice(0, 180);
+        const prTitle = String(parsed.pr_title || commitMessage).slice(0, 240);
+        const prBody = String(parsed.pr_body || summary).slice(0, 5000);
+        await env.DB.prepare(
+          "INSERT INTO github_edit_plans (id, telegram_user_id, conversation_id, repository, base_ref, base_sha, branch_name, commit_message, pr_title, pr_body, summary, diff_text, files_json, status, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now', '+30 minutes'))"
+        ).bind(planId, user.telegram_user_id, conversation.id, route.repository, route.ref || 'main',
+          index.commit_sha, branchName, commitMessage, prTitle, prBody, summary, patchText,
+          JSON.stringify(changes)).run();
         answer = {
-          answer: '✏️ Команда распознана как изменение репозитория, но запись пока не выполняется. Следующий шаг — подготовить diff и показать его для подтверждения кнопкой «Создать PR».',
-          usage: { promptTokens: 0, completionTokens: 0 },
-          model: 'GitHub безопасный режим'
+          answer: '🧩 Предложение изменений подготовлено. Ничего не записано в GitHub.\n\n' + summary +
+            '\n\nФайлов: ' + changes.length + '\nБазовый commit: ' + index.commit_sha.slice(0, 12) +
+            '\n\nDiff (первые 120 строк каждого файла):\n' + patchText +
+            '\n\nПлан действует 30 минут. Создание PR произойдёт только после подтверждения.',
+          usage: proposed.usage,
+          model: proposed.model,
+          pendingPlanId: planId
         };
       }
     }
